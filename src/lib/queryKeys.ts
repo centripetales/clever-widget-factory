@@ -33,12 +33,6 @@ export const actionScoresQueryKey = (start?: string, end?: string) => [
   end ?? 'all',
 ];
 
-export const proactiveReactiveQueryKey = (start?: string, end?: string) => [
-  'proactiveReactive',
-  start ?? 'all',
-  end ?? 'all',
-];
-
 // Issues query keys removed - issue system deprecated
 
 // Parts orders query key

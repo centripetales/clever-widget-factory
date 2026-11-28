@@ -4,10 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, TrendingUp, Users, BarChart3 } from 'lucide-react';
-import { AttributeRadarChart } from '@/components/AttributeRadarChart';
 import { AttributeFilters } from '@/components/AttributeFilters';
 import { ScoredActionsList } from '@/components/ScoredActionsList';
-import { ProactiveVsReactiveChart } from '@/components/ProactiveVsReactiveChart';
 import InventoryTrackingChart from '@/components/InventoryTrackingChart';
 import InventoryUsageHeatmap from '@/components/InventoryUsageHeatmap';
 import ActionUpdatesChart from '@/components/ActionUpdatesChart';
@@ -15,7 +13,7 @@ import ObservationsChart from '@/components/ObservationsChart';
 import TimeAllocationChart from '@/components/TimeAllocationChart';
 import { EnergeiaSchema } from '@/components/EnergeiaSchema/EnergeiaSchema';
 // Removed IssuesCreatedChart
-import { useEnhancedStrategicAttributes, type EnhancedAttributeAnalytics } from '@/hooks/useEnhancedStrategicAttributes';
+import { useEnhancedStrategicAttributes } from '@/hooks/useEnhancedStrategicAttributes';
 import { useScoredActions } from '@/hooks/useScoredActions';
 import { useInventoryTracking } from '@/hooks/useInventoryTracking';
 import { offlineQueryConfig } from '@/lib/queryConfig';
@@ -33,7 +31,6 @@ export default function AnalyticsDashboard() {
   const [appliedUsers, setAppliedUsers] = useState<string[]>([]);
   const [appliedStartDate, setAppliedStartDate] = useState('');
   const [appliedEndDate, setAppliedEndDate] = useState('');
-  const selectedIssueAnalytics: EnhancedAttributeAnalytics[] = [];
 
   // Initialize dates immediately
   useEffect(() => {
@@ -49,11 +46,7 @@ export default function AnalyticsDashboard() {
   }, []);
 
   const {
-    actionAnalytics,
     organizationMembers,
-    proactiveVsReactiveData,
-    isFetchingProactive,
-    getDayActions,
     fetchAllData,
     isLoading: attributesLoading,
   } = useEnhancedStrategicAttributes({
@@ -145,7 +138,6 @@ export default function AnalyticsDashboard() {
   const heatmapData = inventoryQuery.data?.heatmapData ?? [];
   const isLoadingInventoryTracking = inventoryQuery.isLoading || inventoryQuery.isFetching;
   const isLoadingHeatmap = inventoryQuery.isLoading || inventoryQuery.isFetching;
-  const isLoadingProactiveData = isFetchingProactive && Boolean(appliedUsers.length);
 
   const heatmapDays = useMemo(() => {
     const days: string[] = [];
@@ -237,35 +229,8 @@ export default function AnalyticsDashboard() {
 
         {/* Charts — full width */}
         <div className="space-y-6">
-          {/* Radar Chart */}
-          {radarSelectedUsers.length > 0 ? (
-            <AttributeRadarChart
-              actionAnalytics={actionAnalytics}
-              issueAnalytics={selectedIssueAnalytics}
-              selectedUsers={radarSelectedUsers}
-              organizationMembers={organizationMembers}
-            />
-          ) : (
-            <Card>
-              <CardContent className="p-8 text-center">
-                <div className="text-muted-foreground">
-                  <BarChart3 className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                  <h3 className="text-lg font-medium mb-2">No Users Selected</h3>
-                  <p>Select users from the filters to view their strategic attributes comparison.</p>
-                </div>
-              </CardContent>
-            </Card>
-          )}
-
           {/* Scored Actions List */}
           <ScoredActionsList scoredActions={scoredActions} isLoading={isLoadingScoredActions} />
-
-          {/* Proactive vs Reactive Chart */}
-          <ProactiveVsReactiveChart
-            data={proactiveVsReactiveData}
-            isLoading={isLoadingProactiveData}
-            onDayClick={getDayActions}
-          />
 
           {/* Inventory Tracking: toggle between stacked chart and heatmap */}
           <div className="flex items-center justify-between">
