@@ -87,6 +87,7 @@ exports.handler = async (event) => {
       FROM unified_embeddings
       WHERE organization_id = '${escapedOrgId}'
         ${entityTypeFilter}
+        AND NOT (entity_type = 'state' AND EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = unified_embeddings.entity_id))
       ORDER BY distance
       LIMIT ${limit}
     `;

@@ -14,6 +14,9 @@ export interface Policy {
   id: string;
   title: string;
   description_text: string;
+  /** The situation it applies in; missing only on one saved before policies had states. */
+  state: string | null;
+  state_id: string | null;
   /** Why we do it, when shared. */
   reasoning: string | null;
   status: PolicyStatus;
@@ -27,4 +30,7 @@ export interface PolicyText {
   title: string;
   description_text: string;
   reasoning: string;
+  /** The state in words, or the id of one to share; exactly one of them. */
+  state?: string;
+  state_id?: string;
 }

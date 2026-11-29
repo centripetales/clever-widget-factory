@@ -41,7 +41,7 @@ export default function Policies() {
   const [confirming, setConfirming] = useState<Confirmation | null>(null);
 
   const wanted = search.trim().toLowerCase();
-  const matching = policies.filter((p) => !wanted || `${p.title}\n${p.description_text}`.toLowerCase().includes(wanted));
+  const matching = policies.filter((p) => !wanted || `${p.title}\n${p.state ?? ''}\n${p.description_text}`.toLowerCase().includes(wanted));
   const active = matching.filter((p) => p.status === 'active');
   const retired = matching.filter((p) => p.status !== 'active');
 
@@ -63,6 +63,7 @@ export default function Policies() {
         {open && (
           <div className="space-y-4 border-t px-3 py-3 text-sm">
             <p className="whitespace-pre-wrap break-words">{policy.description_text}</p>
+            {policy.state && <p className="break-words text-muted-foreground">State: {policy.state}</p>}
             {policy.reasoning && (
               <div>
                 <h3 className="font-medium text-muted-foreground">Reasoning</h3>

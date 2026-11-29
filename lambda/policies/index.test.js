@@ -11,6 +11,7 @@ Module._resolveFilename = function (request, ...rest) {
 };
 
 const pg = require('pg');
+const { SQSClient } = require('@aws-sdk/client-sqs');
 
 const ORG = '00000000-0000-0000-0000-000000000001';
 const OTHER_ORG = '00000000-0000-0000-0000-000000000002';
@@ -18,6 +19,8 @@ const POLICY = '11111111-1111-1111-1111-111111111111';
 const OBS_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const OBS_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const EXP = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+const STATE = '55555555-5555-5555-5555-555555555555';
+const OTHER_STATE = '66666666-6666-6666-6666-666666666666';
 
 // Capture every SQL call instead of hitting a database.
 let queries;
@@ -28,6 +31,9 @@ const query = async (sql, params) => {
 };
 mock.method(pg.Pool.prototype, 'query', query);
 mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+// Capture the search data queued instead of sending it.
+let queued;
+mock.method(SQSClient.prototype, 'send', async (command) => { queued.push(JSON.parse(command.input.MessageBody)); });
 
 const { handler } = require('./index');
 
@@ -46,13 +52,17 @@ const call = async (httpMethod, body, id) => {
 };
 
 const ran = (pattern) => queries.filter((q) => pattern.test(q.sql));
-const saved = { id: POLICY, title: 'Grease bearings', status: 'active', observation_ids: [OBS_A], experience_ids: [EXP] };
+const saved = {
+  id: POLICY, title: 'Grease bearings', description_text: 'Grease them monthly.', status: 'active', state_id: STATE,
+  state: 'A bearing is dry', observation_ids: [OBS_A], experience_ids: [EXP],
+};
 
 // What the database holds: the sources linked now, and the ids that exist
 const database = ({ linked = { state_id: [], experience_id: [] }, existing = [OBS_A, OBS_B, EXP] } = {}) => (sql) => {
   const current = sql.match(/^SELECT (state_id|experience_id) AS id FROM policy_sources/);
   if (current) return linked[current[1]].map((id) => ({ id }));
   if (/FROM states s\s+WHERE|FROM experiences WHERE/.test(sql)) return existing.map((id) => ({ id }));
+  if (/^INSERT INTO states/.test(sql)) return [{ id: STATE }];
   if (/^\s*(INSERT INTO policy \(|UPDATE policy)/.test(sql)) return [{ id: POLICY }];
   if (/FROM policy WHERE id = \$1$/.test(sql)) return [saved];
   return [];
@@ -60,13 +70,15 @@ const database = ({ linked = { state_id: [], experience_id: [] }, existing = [OB
 
 beforeEach(() => {
   queries = [];
+  queued = [];
   rows = database();
 });
 
 describe('creating a policy', () => {
   test('is active unless said otherwise, and links its sources in one transaction', async () => {
     const { status, body } = await call('POST', {
-      title: 'Grease bearings', description_text: 'Grease them monthly.', observation_ids: [OBS_A, OBS_A], experience_ids: [EXP],
+      title: 'Grease bearings', description_text: 'Grease them monthly.', state: 'A bearing is dry',
+      observation_ids: [OBS_A, OBS_A], experience_ids: [EXP],
     });
     assert.strictEqual(status, 200);
     assert.deepStrictEqual(body.policy, saved);
@@ -78,29 +90,29 @@ describe('creating a policy', () => {
   });
 
   test('needs no sources', async () => {
-    const { status } = await call('POST', { title: 'Grease bearings', description_text: 'Grease them monthly.' });
+    const { status } = await call('POST', { title: 'Grease bearings', description_text: 'Grease them monthly.', state: 'A bearing is dry' });
     assert.strictEqual(status, 200);
     assert.strictEqual(ran(/policy_sources \(policy_id/).length, 0);
   });
 
   test('keeps its reasoning apart from its text, and may have none', async () => {
-    await call('POST', { title: 't', description_text: 'd', reasoning: '  Our water is not clean.  ' });
-    await call('POST', { title: 't', description_text: 'd', reasoning: '   ' });
-    await call('POST', { title: 't', description_text: 'd' });
+    await call('POST', { title: 't', description_text: 'd', state: 's', reasoning: '  Our water is not clean.  ' });
+    await call('POST', { title: 't', description_text: 'd', state: 's', reasoning: '   ' });
+    await call('POST', { title: 't', description_text: 'd', state: 's' });
     const inserts = ran(/INSERT INTO policy \(/);
     assert.deepStrictEqual(inserts.map((q) => q.params[3]), ['Our water is not clean.', null, null]);
     assert.deepStrictEqual(inserts.map((q) => q.params[2]), ['d', 'd', 'd']);
-    assert.strictEqual((await call('POST', { title: 't', description_text: 'd', reasoning: 5 })).status, 400);
+    assert.strictEqual((await call('POST', { title: 't', description_text: 'd', state: 's', reasoning: 5 })).status, 400);
   });
 
   test('looks for sources in all the caller orgs', async () => {
-    await call('POST', { title: 't', description_text: 'd', observation_ids: [OBS_A] });
+    await call('POST', { title: 't', description_text: 'd', state: 's', observation_ids: [OBS_A] });
     assert.deepStrictEqual(ran(/FROM states s\s+WHERE/)[0].params, [[OBS_A], [ORG, OTHER_ORG]]);
   });
 
   test('is undone when a source is not an observation of theirs', async () => {
     rows = database({ existing: [] });
-    const { status, body } = await call('POST', { title: 't', description_text: 'd', observation_ids: [OBS_A] });
+    const { status, body } = await call('POST', { title: 't', description_text: 'd', state: 's', observation_ids: [OBS_A] });
     assert.strictEqual(status, 400);
     assert.match(body.error, /No observation aaaaaaaa/);
     assert.deepStrictEqual(queries.at(-1).sql, 'ROLLBACK');
@@ -108,8 +120,8 @@ describe('creating a policy', () => {
   });
 
   test('refuses a draft and anything but lists of ids', async () => {
-    assert.strictEqual((await call('POST', { title: 't', description_text: 'd', status: 'draft' })).status, 400);
-    assert.strictEqual((await call('POST', { title: 't', description_text: 'd', experience_ids: ['nope'] })).status, 400);
+    assert.strictEqual((await call('POST', { title: 't', description_text: 'd', state: 's', status: 'draft' })).status, 400);
+    assert.strictEqual((await call('POST', { title: 't', description_text: 'd', state: 's', experience_ids: ['nope'] })).status, 400);
     assert.strictEqual(queries.length, 0);
   });
 });
@@ -153,6 +165,72 @@ describe('changing a policy', () => {
     assert.strictEqual(status, 404);
     assert.strictEqual(ran(/policy_sources \(policy_id/).length, 0);
     assert.deepStrictEqual(queries.at(-1).sql, 'ROLLBACK');
+  });
+});
+
+describe('the state a policy applies in', () => {
+  const create = (state) => call('POST', { title: 't', description_text: 'd', ...state });
+  // The policy's state now, and whether a state asked for is one of the organization's
+  const holding = ({ state_id = STATE, state = 'A bearing is dry', shared = false, known = true } = {}) => {
+    const base = database();
+    return (sql) => /AS shared/.test(sql) ? [{ state_id, state, shared }]
+      : /^SELECT 1 FROM policy WHERE state_id/.test(sql) ? (known ? [{}] : []) : base(sql);
+  };
+
+  test('is required, as words or as the state of another policy', async () => {
+    assert.strictEqual((await create({})).status, 400);
+    assert.strictEqual((await create({ state: '  ' })).status, 400);
+    assert.strictEqual((await create({ state: 's', state_id: STATE })).status, 400);
+    assert.strictEqual(queries.length, 0);
+  });
+
+  test('is saved as a state of its own, with search data for it and the policy', async () => {
+    await create({ state: '  Berries are sorted  ' });
+    assert.deepStrictEqual(ran(/^INSERT INTO states/)[0].params, [ORG, 'Berries are sorted', 'cognito-1']);
+    assert.strictEqual(ran(/INSERT INTO policy \(/)[0].params[8], STATE);
+    assert.deepStrictEqual(queued, [
+      { entity_type: 'state', entity_id: STATE, embedding_source: 'Berries are sorted', organization_id: ORG },
+      { entity_type: 'policy', entity_id: POLICY, embedding_source: 't. d', organization_id: ORG },
+    ]);
+  });
+
+  test('can be shared, only with a policy of the same organization', async () => {
+    rows = holding();
+    await create({ state_id: STATE });
+    assert.strictEqual(ran(/^INSERT INTO states/).length, 0);
+    assert.deepStrictEqual(queued.map((q) => q.entity_type), ['policy']);
+    rows = holding({ known: false });
+    queued = [];
+    assert.strictEqual((await create({ state_id: OTHER_STATE })).status, 400);
+    assert.deepStrictEqual(queued, []);
+  });
+
+  test('is reworded in place when no other policy shares it', async () => {
+    rows = holding();
+    await call('PUT', { state: 'A bearing squeaks' }, POLICY);
+    assert.deepStrictEqual(ran(/^UPDATE states/)[0].params, [STATE, 'A bearing squeaks']);
+    assert.strictEqual(ran(/^INSERT INTO states|^DELETE FROM states/).length, 0);
+    assert.deepStrictEqual(queued.map((q) => q.entity_type), ['state', 'policy']);
+  });
+
+  test('becomes a new state when another policy shares it', async () => {
+    rows = holding({ state_id: OTHER_STATE, shared: true });
+    await call('PUT', { state: 'A bearing squeaks' }, POLICY);
+    assert.strictEqual(ran(/^UPDATE states/).length, 0);
+    assert.deepStrictEqual(ran(/UPDATE policy SET/)[0].params, [POLICY, ORG, STATE]);
+    assert.deepStrictEqual(ran(/^DELETE FROM states/)[0].params, [OTHER_STATE]);
+  });
+
+  test('is left alone when the words are the same', async () => {
+    rows = holding();
+    await call('PUT', { state: 'A bearing is dry', title: 'Grease' }, POLICY);
+    assert.strictEqual(ran(/^(INSERT INTO|UPDATE|DELETE FROM) states/).length, 0);
+    assert.match(ran(/UPDATE policy SET/)[0].sql, /SET title = \$3, updated_at/);
+  });
+
+  test('is not an observation a policy can rest on', async () => {
+    await create({ state: 's', observation_ids: [OBS_A] });
+    assert.match(ran(/FROM states s\s+WHERE/)[0].sql, /NOT EXISTS \(SELECT 1 FROM policy sp WHERE sp\.state_id = s\.id\)/);
   });
 });
 
@@ -204,14 +282,14 @@ describe('reading policies and who may write them', () => {
 
   test('lets leadership and admins write, an admin who switched organization included', async () => {
     for (const user_role of ['admin', 'leadership']) {
-      const response = await as('POST', { user_role, permissions: '["data:write"]' }, { title: 't', description_text: 'd' });
+      const response = await as('POST', { user_role, permissions: '["data:write"]' }, { title: 't', description_text: 'd', state: 's' });
       assert.strictEqual(response.statusCode, 200, user_role);
     }
   });
 
   test('refuses contributors and viewers', async () => {
     for (const [user_role, permissions] of [['contributor', '["data:write"]'], ['viewer', '["data:read"]']]) {
-      const response = await as('POST', { user_role, permissions }, { title: 't', description_text: 'd' });
+      const response = await as('POST', { user_role, permissions }, { title: 't', description_text: 'd', state: 's' });
       assert.strictEqual(response.statusCode, 403, user_role);
     }
     assert.strictEqual(queries.length, 0);

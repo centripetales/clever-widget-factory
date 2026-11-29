@@ -312,14 +312,16 @@ const NOT_A_METRIC = (id) => ({
 
 const refuse = (text) => ({ content: [{ type: 'text', text }], isError: true });
 
-// The policies of these organizations with what they rest on; an observation
-// source outside them is listed by id only. With a limit: at most that many,
-// those in `first` ahead of the most recently changed, each row giving the total.
-async function findPolicies(client, orgIds, { status, limit, first } = {}) {
+// The policies of these organizations with their state and what they rest on;
+// an observation source outside them is listed by id only. With a limit: at
+// most that many, those in `first` ahead of those whose state is closest to the
+// `vectors`, then the most recently changed, each row giving the total.
+async function findPolicies(client, orgIds, { status, limit, first, vectors } = {}) {
   const params = [orgIds, status || null];
-  if (limit) params.push(first || [], limit);
+  if (limit) params.push(first || [], limit, vectors || []);
   return (await client.query(
     `SELECT p.id::text AS policy_id, p.title, p.description_text AS text, p.reasoning, p.status, o.name AS organization,
+       p.state_id::text AS state_id, (SELECT ds.state_text FROM states ds WHERE ds.id = p.state_id) AS state,
        (SELECT COALESCE(json_agg(json_build_object('observation_id', ps.state_id, 'captured_at', s.captured_at,
                  'claim', c.claim, 'text', LEFT(s.state_text, 300)) ORDER BY ps.created_at, ps.id), '[]')
         FROM policy_sources ps
@@ -334,14 +336,18 @@ async function findPolicies(client, orgIds, { status, limit, first } = {}) {
        COUNT(*) OVER () AS total` : ''}
      FROM policy p JOIN organizations o ON o.id = p.organization_id
      WHERE p.organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR p.status = $2)
-     ORDER BY ${limit ? '(p.id::text = ANY($3::text[])) DESC, p.updated_at DESC LIMIT $4' : 'o.name, p.title'}`,
+     ORDER BY ${limit ? `(p.id::text = ANY($3::text[])) DESC,
+       (SELECT MAX(1 - (ue.embedding <=> v::vector)) FROM unified_embeddings ue, unnest($5::text[]) AS v
+         WHERE ue.entity_type = 'state' AND ue.entity_id = p.state_id) DESC NULLS LAST,
+       p.updated_at DESC LIMIT $4` : 'o.name, p.title'}`,
     params
   )).rows;
 }
 
 // A row of findPolicies, leaving out what it does not have.
-const describeFoundPolicy = ({ observations, experience_ids, reasoning, total, ...policy }) => ({
+const describeFoundPolicy = ({ observations, experience_ids, reasoning, total, state_id, state, ...policy }) => ({
   ...policy,
+  ...(state_id && { state_id, state }),
   ...(reasoning && { reasoning }),
   ...(observations?.length > 0 && { observations: observations.map((o) => ({
     observation_id: o.observation_id,
@@ -374,7 +380,7 @@ async function unlinkablePolicy(client, policyIds, orgId, actionId = null) {
 // A saved policy as the policies service answers with it.
 const describePolicy = (p) => ({
   policy_id: p.id, title: p.title, text: p.description_text, ...(p.reasoning && { reasoning: p.reasoning }),
-  status: p.status,
+  ...(p.state_id && { state_id: p.state_id, state: p.state }), status: p.status,
   observation_ids: p.observation_ids, experience_ids: p.experience_ids,
 });
 
@@ -617,6 +623,7 @@ async function findExperiences(client, { orgIds, assetId, observationIds, action
 async function missingComponents(client, { observationIds, actionIds }, orgIds) {
   const found = (await client.query(
     `SELECT id::text AS id FROM states WHERE id::text = ANY($1::text[]) AND organization_id = ANY($3::uuid[])
+       AND ${NOT_A_POLICY_STATE('states')}
      UNION ALL
      SELECT id::text FROM actions WHERE id::text = ANY($2::text[]) AND organization_id = ANY($3::uuid[])`,
     [observationIds, actionIds, orgIds]
@@ -648,9 +655,12 @@ const MEMBERS_CTE = (assetRef, orgsRef) => `members(id, from_at, to_at, former) 
 // An observation on one of those members while it was one.
 const ON_MEMBERS = (state) => `EXISTS (SELECT 1 FROM state_links al JOIN members mb ON mb.id = al.entity_id::text
   WHERE al.state_id = ${state}.id AND al.entity_type IN ('tool', 'part') AND ${state}.captured_at BETWEEN mb.from_at AND mb.to_at)`;
-// A person's observation, not a record the app keeps as a state (Positive
-// Sum records, [summary]/[photo_analysis] write-ups, quiz answers).
-const IS_OBSERVATION = (state) => `COALESCE(${state}.state_text, '') NOT LIKE '{"type":"positive_sum.%'
+// A state a policy points to: the situation it applies in, not something seen.
+const NOT_A_POLICY_STATE = (state) => `NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = ${state}.id)`;
+// A person's observation, not a policy's state or a record the app keeps as a
+// state (Positive Sum records, [summary]/[photo_analysis] write-ups, quiz answers).
+const IS_OBSERVATION = (state) => `${NOT_A_POLICY_STATE(state)}
+  AND COALESCE(${state}.state_text, '') NOT LIKE '{"type":"positive_sum.%'
   AND COALESCE(${state}.state_text, '') NOT LIKE '[%'
   AND NOT EXISTS (SELECT 1 FROM state_links lo WHERE lo.state_id = ${state}.id AND lo.entity_type = 'learning_objective')`;
 
@@ -1776,14 +1786,15 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
     {
       title: 'List policies',
       description:
-        'The saved policies of your organizations: title, text, reasoning (why we do it, when shared), ' +
-        'status (active, or deprecated for retired ones), whose it is, and its sources, the observations and ' +
-        'experiences it rests on (get_experience ' +
-        'opens an experience; get_observation_photos shows an observation\'s photos). A policy is a general ' +
-        'rule that action plans draw on and may deviate from: what to do and when it applies. Read them ' +
-        'all and pick the relevant ones yourself. A policy\'s reasoning often holds what is particular to this ' +
-        'place: where it differs from what you know in general, say so and ask rather than setting the ' +
-        'policy aside.',
+        'The saved policies of your organizations: title, state (the situation it applies in), text (what ' +
+        'to do and why), reasoning (the assumptions and estimates behind it, when shared), status (active, ' +
+        'or deprecated for retired ones), whose it is, and its sources, the observations and experiences it ' +
+        'rests on (get_experience opens an experience; get_observation_photos shows an observation\'s ' +
+        'photos). A policy is the usual choice in its state: action plans draw on it and may deviate from ' +
+        'it. Read them all and pick the relevant ones yourself. Show a person the text; give the reasoning ' +
+        'when they ask or when today\'s situation may not match it. Reasoning often holds what is ' +
+        'particular to this place: where it differs from what you know in general, say so and ask rather ' +
+        'than setting the policy aside.',
       inputSchema: {
         status: z.enum(['active', 'deprecated']).optional().describe('Only policies with this status'),
       },
@@ -1808,36 +1819,42 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
     {
       title: 'Create a policy',
       description:
-        'Save a new policy for the organization. A policy is abstract and reusable: what to do and the ' +
-        'conditions under which it applies, both in its text. Invite the person to share their reasoning; ' +
-        'it goes in reasoning, not in the text, which is what searches match. Record what they share or a ' +
-        'source you read, never a reason you worked out, and leave it out if they have none to add. Name a specific asset, person or date only ' +
-        'if the rule is really about that one. A policy is how the organization works: it is active as soon ' +
-        'as it is saved. Something still being tried, or how one particular action will be done, is not a ' +
-        'policy: that goes in the action\'s plan (create_action, update_action). The text says what ' +
-        'the person means by the rule; do not work one out from observations on your own. Link what it ' +
-        'rests on when they point to it: the observation it came from (search_claims) or an experience ' +
-        'that shows it done well (search_experiences); a policy needs none. Call list_policies first so ' +
-        'the same rule is not saved twice. Read the title, text, reasoning and sources back to the person and only ' +
-        'call this once they say yes.',
+        'Save a new policy for the organization: in a state, do this, because. state is the situation it ' +
+        'applies in, e.g. "Wine berries were sorted". text is one short sentence with what to do and why, ' +
+        'e.g. "Wash berries before freezing to prevent juice loss when washing." (longer only for steps ' +
+        'that are needed, such as a recipe). reasoning holds the assumptions and estimates behind it: ' +
+        'invite the person to share them, record what they share or a source you read, never a reason you ' +
+        'worked out, and leave it out if they have none to add. For another choice in a state a policy ' +
+        'already has, give that state_id instead of state, so the two can be compared. Name a specific ' +
+        'asset, person or date only if the rule is really about that one. A policy is how the organization ' +
+        'works: it is active as soon as it is saved. Something still being tried, or how one particular ' +
+        'action will be done, is not a policy: that goes in the action\'s plan (create_action, ' +
+        'update_action). The text says what the person means by the rule; do not work one out from ' +
+        'observations on your own. Link what it rests on when they point to it: the observation it came ' +
+        'from (search_claims) or an experience that shows it done well (search_experiences); a policy ' +
+        'needs none. Call list_policies first so the same rule is not saved twice. Read the title, state, ' +
+        'text, reasoning and sources back to the person and only call this once they say yes.',
       inputSchema: {
         title: z.string().min(1).describe('Short name for the rule, e.g. "Fueling a vehicle"'),
-        text: z.string().min(1).describe('What to do and when it applies; plain text'),
-        reasoning: z.string().optional().describe('Why we do it, as the person shares it, e.g. what is particular to this place, or the practice and source it comes from; plain text'),
+        state: z.string().min(1).optional().describe('The situation it applies in; give this or state_id'),
+        state_id: z.string().optional().describe('The state_id of an existing policy (list_policies), to share its state'),
+        text: z.string().min(1).describe('What to do and why, in one short sentence; plain text'),
+        reasoning: z.string().optional().describe('The assumptions and estimates behind it, as the person shares them, e.g. what is particular to this place, or the practice and source it comes from; plain text'),
         observation_ids: z.array(z.string()).optional().describe('Observations the policy rests on'),
         experience_ids: z.array(z.string()).optional().describe('Experiences the policy rests on'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
-    async ({ title, text, reasoning, observation_ids, experience_ids }) => {
-      console.log('create_policy called with:', JSON.stringify({ title, observation_ids, experience_ids }));
+    async ({ title, state, state_id, text, reasoning, observation_ids, experience_ids }) => {
+      console.log('create_policy called with:', JSON.stringify({ title, state_id, observation_ids, experience_ids }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (!canWrite) {
         return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow creating policies.');
       }
+      if (!state === !state_id) return refuse('Give either state, the situation the policy applies in, or the state_id of one to share.');
       try {
         const created = await createPolicy({ cognitoUserId, policy: {
-          title, description_text: text, ...(reasoning && { reasoning }),
+          title, description_text: text, ...(state ? { state } : { state_id }), ...(reasoning && { reasoning }),
           ...(observation_ids && { observation_ids }), ...(experience_ids && { experience_ids }),
         } });
         console.log('create_policy: created', created.id);
@@ -1854,15 +1871,19 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
     {
       title: 'Edit a policy',
       description:
-        'Change a saved policy. Only the fields given change. reasoning is why we do it, kept out of the ' +
-        'text: record what the person shares or a source you read. observation_ids and experience_ids each ' +
-        'replace that whole list of sources, so start from the current ones (list_policies) when adding or ' +
-        'removing one. Once action plans draw on a policy, change its text only to fix the wording: when the ' +
-        'practice itself changes, create a new policy and set this one deprecated. A policy is retired that ' +
+        'Change a saved policy. Only the fields given change. state is the situation it applies in (new ' +
+        'words for a state other policies share apply to this one only); state_id moves it to another ' +
+        'policy\'s state. reasoning holds the assumptions and estimates behind it: record what the person ' +
+        'shares or a source you read. observation_ids and experience_ids each replace that whole list of ' +
+        'sources, so start from the current ones (list_policies) when adding or removing one. Once action ' +
+        'plans draw on a policy, change its text only to fix the wording: when the practice itself changes, ' +
+        'create a new policy with the same state_id and set this one deprecated. A policy is retired that ' +
         'way, never deleted. Read the change back to the person and only call this once they say yes.',
       inputSchema: {
         policy_id: z.string().describe('The policy_id from list_policies or create_policy'),
         title: z.string().min(1).optional().describe('New title'),
+        state: z.string().min(1).optional().describe('New words for the situation it applies in'),
+        state_id: z.string().optional().describe('The state_id of another policy, to share its state'),
         text: z.string().min(1).optional().describe('New text; plain text'),
         reasoning: z.string().optional().describe('New reasoning; plain text, empty to remove it'),
         status: z.enum(['active', 'deprecated']).optional().describe('deprecated retires it; active brings it back'),
@@ -1871,13 +1892,14 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    async ({ policy_id, title, text, reasoning, status, observation_ids, experience_ids }) => {
-      console.log('update_policy called with:', JSON.stringify({ policy_id, title, status, observation_ids, experience_ids }));
+    async ({ policy_id, title, state, state_id, text, reasoning, status, observation_ids, experience_ids }) => {
+      console.log('update_policy called with:', JSON.stringify({ policy_id, title, state_id, status, observation_ids, experience_ids }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (!canWrite) {
         return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow editing policies.');
       }
-      const changes = Object.fromEntries(Object.entries({ title, description_text: text, reasoning, status, observation_ids, experience_ids })
+      if (state && state_id) return refuse('Give state or state_id, not both.');
+      const changes = Object.fromEntries(Object.entries({ title, state, state_id, description_text: text, reasoning, status, observation_ids, experience_ids })
         .filter(([, value]) => value !== undefined));
       if (Object.keys(changes).length === 0) return refuse('Nothing to change.');
       try {
@@ -1907,7 +1929,8 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         'It changes nothing. Use it when someone wants to plan an action: give action_id, or description for ' +
         'one not yet created, and 2 to 5 searches from different angles (the situation, the kind of work, ' +
         'general concerns such as safety or documentation), each worded as what would have been recorded. ' +
-        `Policies are any ${PLANNING.policies} active ones, not picked by relevance: judge which apply. ` +
+        `Policies are up to ${PLANNING.policies} active ones, those on the action first and then the closest states, ` +
+        'none left out for being far: judge which apply, and show each by its text. ' +
         'Then work out the plan with the person: show the few items that bear on it, with who said them, when ' +
         'and their links; ask about anything old, conflicting or missing; where a policy\'s reasoning differs ' +
         'from what you know in general, say so and ask. Keep the plan short, built from what people here ' +
@@ -1935,6 +1958,11 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           : [[description, action?.title, existing?.claim || existing?.text_start || action?.description].filter(Boolean).join('. ')];
         const vectors = (await Promise.all(asked.map((s) => generateEmbedding(s)))).map((v) => `[${v.join(',')}]`);
 
+        // Policies are ordered by how close their state is to the searches and to
+        // how things are now
+        const now = existing?.claim || existing?.text_start;
+        const stateVectors = searches?.length && now ? [...vectors, `[${(await generateEmbedding(now)).join(',')}]`] : vectors;
+
         const found = await withDbClient(async (client) => {
           const wanted = [...new Set([
             ...(asset_ids || []), action?.asset_id, ...(action?.required_tools || []),
@@ -1942,7 +1970,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           ].filter(Boolean))].slice(0, PLANNING.assets);
           const assets = await findPlanningAssets(client, wanted, accessibleOrgIds);
           const search = { orgIds: accessibleOrgIds, assets, searches: asked, vectors, actionId: action?.action_id || null };
-          const policies = await findPolicies(client, accessibleOrgIds, { status: 'active', limit: PLANNING.policies, first: action?.policyIds });
+          const policies = await findPolicies(client, accessibleOrgIds, { status: 'active', limit: PLANNING.policies, first: action?.policyIds, vectors: stateVectors });
           const observations = await findPlanningObservations(client, search);
           const actions = await findPlanningActions(client, search);
           const observationIds = [...observations, ...(action?.observations || [])].map((o) => o.observation_id);

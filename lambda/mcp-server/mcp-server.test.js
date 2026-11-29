@@ -2004,13 +2004,13 @@ describe('policies', () => {
   test('create_policy saves it with its sources through the policies service', async () => {
     const client = await connect(['org-a'], 'Stefan Hamilton', writer);
     const result = await client.callTool({ name: 'create_policy', arguments: {
-      title: 'Grease bearings', text: 'Grease them monthly.', observation_ids: ['obs-1'], experience_ids: ['exp-1'],
+      title: 'Grease bearings', state: 'A bearing is dry', text: 'Grease them monthly.', observation_ids: ['obs-1'], experience_ids: ['exp-1'],
     } });
     const create = invocations.find((i) => i.functionName === 'cwf-policies-lambda');
     assert.strictEqual(create.event.httpMethod, 'POST');
     assert.strictEqual(create.event.path, '/api/policies');
     assert.deepStrictEqual(JSON.parse(create.event.body), {
-      title: 'Grease bearings', description_text: 'Grease them monthly.', observation_ids: ['obs-1'], experience_ids: ['exp-1'],
+      title: 'Grease bearings', state: 'A bearing is dry', description_text: 'Grease them monthly.', observation_ids: ['obs-1'], experience_ids: ['exp-1'],
     });
     assert.deepStrictEqual(JSON.parse(result.content[0].text), {
       policy_id: 'policy-new', title: 'Grease bearings', text: 'Grease them monthly.', status: 'active',
@@ -2020,8 +2020,8 @@ describe('policies', () => {
 
   test('reasoning is saved apart from the text, listed when there is one, and removed with empty text', async () => {
     const writerClient = await connect(['org-a'], 'Stefan Hamilton', writer);
-    const created = await writerClient.callTool({ name: 'create_policy', arguments: { title: 'Treat our water', text: 'Add sulfites.', reasoning: 'Our water is not clean.' } });
-    assert.deepStrictEqual(JSON.parse(invocations[0].event.body), { title: 'Treat our water', description_text: 'Add sulfites.', reasoning: 'Our water is not clean.' });
+    const created = await writerClient.callTool({ name: 'create_policy', arguments: { title: 'Treat our water', state_id: 'state-1', text: 'Add sulfites.', reasoning: 'Our water is not clean.' } });
+    assert.deepStrictEqual(JSON.parse(invocations[0].event.body), { title: 'Treat our water', description_text: 'Add sulfites.', state_id: 'state-1', reasoning: 'Our water is not clean.' });
     assert.strictEqual(JSON.parse(created.content[0].text).reasoning, 'Our water is not clean.');
 
     rows = [{ organization_id: 'org-a' }];
@@ -2033,6 +2033,23 @@ describe('policies', () => {
     assert.match(queries.at(-1).sql, /p\.reasoning/);
     assert.strictEqual(first.reasoning, 'Our water is not clean.');
     assert.ok(!('reasoning' in second));
+  });
+
+  test('create_policy needs a state or one to share, not both', async () => {
+    const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+    for (const state of [{}, { state: 'A bearing is dry', state_id: 'state-1' }]) {
+      const result = await client.callTool({ name: 'create_policy', arguments: { title: 'x', text: 'y', ...state } });
+      assert.strictEqual(result.isError, true);
+    }
+    assert.strictEqual(invocations.length, 0);
+  });
+
+  test('list_policies gives each policy its state', async () => {
+    rows = [{ policy_id: 'p-1', title: 'Wash berries', state_id: 'state-1', state: 'Wine berries were sorted' }, { policy_id: 'p-2', title: 'Older', state_id: null, state: null }];
+    const client = await connect(['org-a']);
+    const [first, second] = JSON.parse((await client.callTool({ name: 'list_policies', arguments: {} })).content[0].text);
+    assert.strictEqual(first.state, 'Wine berries were sorted');
+    assert.ok(!('state' in second));
   });
 
   test('update_policy sends only what changes, in the policy\'s org', async () => {
@@ -2097,7 +2114,7 @@ describe('get_planning_context', () => {
     const result = await client.callTool({ name: 'get_planning_context', arguments: { action_id: 'act-1', searches: ['egg collection', 'laying hens feed'] } });
     restore.mock.restore();
     const context = JSON.parse(result.content[0].text);
-    assert.deepStrictEqual(embedded, ['egg collection', 'laying hens feed']);
+    assert.deepStrictEqual(embedded, ['egg collection', 'laying hens feed', 'claim own-1']);
     assert.strictEqual(context.action.plan, 'Check nests.');
     assert.strictEqual(context.action.observations[0].existing_state, true);
     assert.strictEqual(context.policies[0].linked_to_action, true);
@@ -2113,7 +2130,10 @@ describe('get_planning_context', () => {
     assert.strictEqual(context.past_actions[0].latest_observation.claim, 'It worked.');
     assert.strictEqual(context.assets[0].location, 'General');
     const policies = queries.find((q) => q.sql.includes('FROM policy p JOIN organizations'));
-    assert.deepStrictEqual(policies.params, [['org-a'], 'active', ['pol-1'], 10]);
+    assert.deepStrictEqual(policies.params.slice(0, 4), [['org-a'], 'active', ['pol-1'], 10]);
+    // Ordered by state: each search, and how things are now
+    assert.strictEqual(policies.params[4].length, 3);
+    assert.match(policies.sql, /ue\.entity_type = 'state' AND ue\.entity_id = p\.state_id/);
     // What happened after comes only from the caller's orgs, even on a shared action
     const after = queries.find((q) => q.sql.includes('a.id::text = ANY($1::text[])'));
     assert.match(after.sql, /s\.organization_id = ANY\(\$2::uuid\[\]\)/);

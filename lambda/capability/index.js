@@ -276,6 +276,7 @@ async function handlePerAxisCapability(db, actionId, userId, organizationId, ski
            AND s.captured_by = '${userIdSafe}'
            AND s.state_text NOT LIKE '[capability_profile]%'
            AND s.state_text NOT LIKE '[learning_objective]%'
+           AND NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = s.id)
          ORDER BY similarity DESC
          LIMIT ${aiConfig.evidence_limit}`,
         [actionId, axis.key]
@@ -947,6 +948,7 @@ async function fetchEvidenceStateIds(db, userId, orgId) {
        AND s.organization_id = '${orgIdSafe}'
        AND s.state_text NOT LIKE '[capability_profile]%'
        AND s.state_text NOT LIKE '[learning_objective]%'
+       AND NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = s.id)
      ORDER BY s.id`
   );
 
@@ -1007,6 +1009,7 @@ async function fetchOrgEvidenceStateIds(db, orgId) {
      WHERE s.organization_id = '${orgIdSafe}'
        AND s.state_text NOT LIKE '[capability_profile]%'
        AND s.state_text NOT LIKE '[learning_objective]%'
+       AND NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = s.id)
      ORDER BY s.id`
   );
 
