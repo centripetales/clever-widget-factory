@@ -167,6 +167,7 @@ async function fetchDayObservations(client, organizationId, date) {
       AND (s.state_text IS NULL OR s.state_text NOT LIKE '[capability_profile]%')
       AND (s.state_text IS NULL OR s.state_text NOT LIKE '{"type":"maxwell_interaction"%')
       AND (s.state_text IS NULL OR s.state_text NOT LIKE '{"type":"positive_sum.%')
+      AND NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = s.id)
     ORDER BY s.captured_at
   `;
   const result = await client.query(sql);

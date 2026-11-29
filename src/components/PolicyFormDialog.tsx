@@ -15,21 +15,30 @@ interface PolicyFormDialogProps {
   onClose: () => void;
 }
 
-// Write a policy. Changing the text of one that actions follow asks whether it
-// is a wording fix or a change of practice.
+// Write a policy. Changing the state or text of one that actions follow asks
+// whether it is a wording fix or a change of practice.
 export function PolicyFormDialog({ policy, saving, onSave, onClose }: PolicyFormDialogProps) {
   const [title, setTitle] = useState(policy?.title ?? '');
+  const [state, setState] = useState(policy?.state ?? '');
   const [description, setDescription] = useState(policy?.description_text ?? '');
   const [reasoning, setReasoning] = useState(policy?.reasoning ?? '');
   const [asking, setAsking] = useState(false);
 
-  const text = { title: title.trim(), description_text: description.trim(), reasoning: reasoning.trim() };
-  const complete = !!text.title && !!text.description_text;
+  const text = { title: title.trim(), state: state.trim(), description_text: description.trim(), reasoning: reasoning.trim() };
+  const complete = !!text.title && !!text.state && !!text.description_text;
+  const sameState = !!policy?.state && text.state === policy.state.trim();
+
+  // A new policy that keeps the old one's state shares it, so the two can be compared
+  const replacement = () => {
+    if (!sameState || !policy?.state_id) return text;
+    const { state: _shared, ...rest } = text;
+    return { ...rest, state_id: policy.state_id };
+  };
 
   const submit = () => {
     if (!policy) return onSave({ kind: 'create', text });
     const changesPractice = policy.status === 'active' && policy.action_count > 0
-      && text.description_text !== policy.description_text.trim();
+      && (text.description_text !== policy.description_text.trim() || (!!policy.state && !sameState));
     if (changesPractice) return setAsking(true);
     onSave({ kind: 'edit', id: policy.id, text });
   };
@@ -42,7 +51,7 @@ export function PolicyFormDialog({ policy, saving, onSave, onClose }: PolicyForm
           <DialogDescription>
             {asking && policy
               ? `This policy is used by ${policy.action_count} ${policy.action_count === 1 ? 'action' : 'actions'}. Is this a wording fix?`
-              : 'What to do and when it applies. Sharing the reasoning is optional.'}
+              : 'In this state, do this. Sharing the reasoning is optional.'}
           </DialogDescription>
         </DialogHeader>
         {asking && policy ? (
@@ -56,7 +65,7 @@ export function PolicyFormDialog({ policy, saving, onSave, onClose }: PolicyForm
               <Button variant="outline" onClick={() => onSave({ kind: 'edit', id: policy.id, text })} disabled={saving}>
                 Save as wording fix
               </Button>
-              <Button onClick={() => onSave({ kind: 'replace', id: policy.id, text })} disabled={saving}>
+              <Button onClick={() => onSave({ kind: 'replace', id: policy.id, text: replacement() })} disabled={saving}>
                 Save as new policy and retire this one
               </Button>
             </DialogFooter>
@@ -67,6 +76,10 @@ export function PolicyFormDialog({ policy, saving, onSave, onClose }: PolicyForm
               <div className="space-y-1">
                 <Label htmlFor="policy-title">Title</Label>
                 <Input id="policy-title" value={title} onChange={(e) => setTitle(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="policy-state">State</Label>
+                <Input id="policy-state" placeholder="Wine berries were sorted" value={state} onChange={(e) => setState(e.target.value)} />
               </div>
               <div className="space-y-1">
                 <Label htmlFor="policy-text">Policy</Label>

@@ -181,7 +181,16 @@ LEFT JOIN organization_members om ON fr.created_by::text = om.cognito_user_id::t
 WHERE ${baseWhere}${dateFilter}
 ${orderLimit})`;
 
-    // state, state_space_model — embedding-only types
+    // A policy's state is the situation it applies in, not an observation
+    case 'state':
+      return `(SELECT ${baseSelect},
+  json_build_object('description', ue.embedding_source) AS details
+FROM unified_embeddings ue
+WHERE ${baseWhere}${dateFilter}
+  AND NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = ue.entity_id)
+${orderLimit})`;
+
+    // state_space_model — embedding-only
     default:
       return `(SELECT ${baseSelect},
   json_build_object('description', ue.embedding_source) AS details

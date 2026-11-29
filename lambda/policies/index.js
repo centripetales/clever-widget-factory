@@ -1,6 +1,11 @@
 const { Pool } = require('pg');
+const { SQSClient, SendMessageCommand } = require('@aws-sdk/client-sqs');
 const { getAuthorizerContext, hasPermission } = require('/opt/nodejs/authorizerContext');
 const { successResponse, errorResponse } = require('/opt/nodejs/response');
+const { composePolicyEmbeddingSource, composeStateEmbeddingSource } = require('/opt/nodejs/embedding-composition');
+
+const sqs = new SQSClient({ region: 'us-west-2' });
+const EMBEDDINGS_QUEUE_URL = 'https://sqs.us-west-2.amazonaws.com/131745734428/cwf-embeddings-queue';
 
 const success = (data) => successResponse(data);
 const error = (message, statusCode = 500) => errorResponse(statusCode, message);
@@ -16,8 +21,10 @@ const pool = new Pool({
 
 const STATUSES = ['active', 'deprecated'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// With the observations and experiences it rests on (its sources), oldest link first
+// With the state it applies in, and the observations and experiences it rests
+// on (its sources), oldest link first
 const POLICY_COLUMNS = `id, title, description_text, reasoning, status, effective_from, effective_to, created_at, updated_at,
+  state_id, (SELECT ds.state_text FROM states ds WHERE ds.id = policy.state_id) AS state,
   ARRAY(SELECT ps.state_id FROM policy_sources ps WHERE ps.policy_id = policy.id AND ps.state_id IS NOT NULL ORDER BY ps.created_at, ps.id) AS observation_ids,
   ARRAY(SELECT ps.experience_id FROM policy_sources ps WHERE ps.policy_id = policy.id AND ps.experience_id IS NOT NULL ORDER BY ps.created_at, ps.id) AS experience_ids`;
 
@@ -62,7 +69,8 @@ const SOURCES = [
       WHERE s.id = ANY($1::uuid[]) AND s.organization_id = ANY($2::uuid[])
         AND COALESCE(s.state_text, '') NOT LIKE '{"type":"positive_sum.%'
         AND COALESCE(s.state_text, '') NOT LIKE '[%'
-        AND NOT EXISTS (SELECT 1 FROM state_links lo WHERE lo.state_id = s.id AND lo.entity_type = 'learning_objective')`,
+        AND NOT EXISTS (SELECT 1 FROM state_links lo WHERE lo.state_id = s.id AND lo.entity_type = 'learning_objective')
+        AND NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = s.id)`,
   },
   {
     field: 'experience_ids', column: 'experience_id', name: 'experience',
@@ -168,6 +176,53 @@ async function saveSources(client, policyId, lists, { memberOrgIds }) {
   return null;
 }
 
+// The state a request names: new words for it, or the id of one a policy of the
+// organization already has. Neither is given when it is not being changed.
+function stateChoice({ state, state_id: stateId }) {
+  if (state !== undefined && stateId !== undefined) return { problem: 'Give state or state_id, not both' };
+  if (state !== undefined) {
+    if (typeof state !== 'string' || !state.trim()) return { problem: 'state cannot be empty' };
+    return { text: state.trim() };
+  }
+  if (stateId !== undefined) {
+    if (typeof stateId !== 'string' || !UUID.test(stateId)) return { problem: 'state_id must be a state id' };
+    return { stateId: stateId.toLowerCase() };
+  }
+  return {};
+}
+
+async function isPolicyState(client, stateId, organizationId) {
+  const found = await client.query('SELECT 1 FROM policy WHERE state_id = $1 AND organization_id = $2 LIMIT 1', [stateId, organizationId]);
+  return found.rows.length > 0;
+}
+
+// A policy's state is a states row of its own: it is saved here, not through the
+// states service, so it gets no observation analysis.
+async function insertState(client, text, { organizationId, cognitoUserId }) {
+  return (await client.query(
+    'INSERT INTO states (organization_id, state_text, captured_by, captured_at) VALUES ($1, $2, $3, NOW()) RETURNING id',
+    [organizationId, text, cognitoUserId]
+  )).rows[0].id;
+}
+
+const stateSearchData = (id, text) => ({ entity_type: 'state', entity_id: id, embedding_source: composeStateEmbeddingSource({ state_text: text }) });
+const policySearchData = (policy) => ({ entity_type: 'policy', entity_id: policy.id, embedding_source: composePolicyEmbeddingSource(policy) });
+
+// Sent once the changes are saved. A failure is logged, not returned: the
+// policy is saved either way.
+async function queueSearchData(items, organizationId) {
+  await Promise.all(items.map(async (item) => {
+    try {
+      await sqs.send(new SendMessageCommand({
+        QueueUrl: EMBEDDINGS_QUEUE_URL,
+        MessageBody: JSON.stringify({ ...item, organization_id: organizationId }),
+      }));
+    } catch (err) {
+      console.error(`Failed to queue search data for ${item.entity_type} ${item.entity_id}:`, err);
+    }
+  }));
+}
+
 // Runs the work in one transaction; a response with an error status undoes it.
 async function inTransaction(work) {
   const client = await pool.connect();
@@ -221,20 +276,32 @@ async function createPolicy(event, context) {
 
   const { lists, problem } = sourceLists(body);
   if (problem) return error(problem, 400);
+  const chosen = stateChoice(body);
+  if (chosen.problem) return error(chosen.problem, 400);
+  if (!chosen.text && !chosen.stateId) return error('state or state_id is required', 400);
 
-  return await inTransaction(async (client) => {
+  const search = [];
+  const response = await inTransaction(async (client) => {
+    if (chosen.stateId && !(await isPolicyState(client, chosen.stateId, context.organizationId))) {
+      return error(`No policy state ${chosen.stateId} in this organization`, 400);
+    }
+    const stateId = chosen.stateId || await insertState(client, chosen.text, context);
     const { id } = (await client.query(
-      `INSERT INTO policy (organization_id, title, description_text, reasoning, status, effective_from, effective_to, created_by_user_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      `INSERT INTO policy (organization_id, title, description_text, reasoning, status, effective_from, effective_to, created_by_user_id, state_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
       [context.organizationId, title.trim(), description_text.trim(), reasoning?.trim() || null, status, effective_from, effective_to,
-        context.cognitoUserId]
+        context.cognitoUserId, stateId]
     )).rows[0];
     const sourceProblem = await saveSources(client, id, lists, context);
     if (sourceProblem) return error(sourceProblem, 400);
     // Read back after the links are saved, so the sources are in it
     const result = await client.query(`SELECT ${POLICY_COLUMNS} FROM policy WHERE id = $1`, [id]);
+    if (chosen.text) search.push(stateSearchData(stateId, chosen.text));
+    search.push(policySearchData({ id, title: title.trim(), description_text: description_text.trim() }));
     return success({ policy: result.rows[0] });
   });
+  if (response.statusCode < 300) await queueSearchData(search, context.organizationId);
+  return response;
 }
 
 // Only the fields given change. A policy is retired by setting it deprecated,
@@ -266,10 +333,40 @@ async function updatePolicy(event, id, context) {
   if (body.effective_to !== undefined) changes.effective_to = body.effective_to;
   const { lists, problem } = sourceLists(body);
   if (problem) return error(problem, 400);
-  const fields = Object.keys(changes);
-  if (fields.length === 0 && Object.keys(lists).length === 0) return error('Nothing to change', 400);
+  const chosen = stateChoice(body);
+  if (chosen.problem) return error(chosen.problem, 400);
+  const restated = !!(chosen.text || chosen.stateId);
+  if (Object.keys(changes).length === 0 && Object.keys(lists).length === 0 && !restated) return error('Nothing to change', 400);
 
-  return await inTransaction(async (client) => {
+  const search = [];
+  const response = await inTransaction(async (client) => {
+    let previousStateId;
+    if (restated) {
+      const current = (await client.query(
+        `SELECT p.state_id, (SELECT ds.state_text FROM states ds WHERE ds.id = p.state_id) AS state,
+                EXISTS (SELECT 1 FROM policy o WHERE o.state_id = p.state_id AND o.id <> p.id) AS shared
+           FROM policy p WHERE p.id = $1 AND p.organization_id = $2 FOR UPDATE OF p`,
+        [id, context.organizationId]
+      )).rows[0];
+      if (!current) return error('Policy not found', 404);
+      if (chosen.stateId && chosen.stateId !== current.state_id) {
+        if (!(await isPolicyState(client, chosen.stateId, context.organizationId))) {
+          return error(`No policy state ${chosen.stateId} in this organization`, 400);
+        }
+        changes.state_id = chosen.stateId;
+      } else if (chosen.text && chosen.text !== current.state) {
+        // New words for a state another policy shares make a state of this one's own
+        if (!current.state_id || current.shared) {
+          changes.state_id = await insertState(client, chosen.text, context);
+          search.push(stateSearchData(changes.state_id, chosen.text));
+        } else {
+          await client.query('UPDATE states SET state_text = $2, updated_at = NOW() WHERE id = $1', [current.state_id, chosen.text]);
+          search.push(stateSearchData(current.state_id, chosen.text));
+        }
+      }
+      if (changes.state_id) previousStateId = current.state_id;
+    }
+    const fields = Object.keys(changes);
     const updated = await client.query(
       `UPDATE policy SET ${[...fields.map((field, i) => `${field} = $${i + 3}`), 'updated_at = NOW()'].join(', ')}
         WHERE id = $1 AND organization_id = $2 RETURNING id`,
@@ -278,9 +375,18 @@ async function updatePolicy(event, id, context) {
     if (updated.rows.length === 0) return error('Policy not found', 404);
     const sourceProblem = await saveSources(client, id, lists, context);
     if (sourceProblem) return error(sourceProblem, 400);
+    // A state no policy points to any more would read as an observation
+    if (previousStateId) {
+      await client.query('DELETE FROM states WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM policy WHERE state_id = $1)', [previousStateId]);
+    }
     const result = await client.query(`SELECT ${POLICY_COLUMNS} FROM policy WHERE id = $1`, [id]);
+    if (restated || changes.title !== undefined || changes.description_text !== undefined) {
+      search.push(policySearchData(result.rows[0]));
+    }
     return success({ policy: result.rows[0] });
   });
+  if (response.statusCode < 300) await queueSearchData(search, context.organizationId);
+  return response;
 }
 
 async function actionInOrg(actionId, organizationId) {
@@ -292,7 +398,8 @@ async function actionInOrg(actionId, organizationId) {
 async function getActionPolicies(actionId, { organizationId }) {
   if (!(await actionInOrg(actionId, organizationId))) return error('Action not found', 404);
   const result = await pool.query(
-    `SELECT p.id, p.title, p.description_text, p.reasoning, p.status
+    `SELECT p.id, p.title, p.description_text, p.reasoning, p.status,
+            p.state_id, (SELECT ds.state_text FROM states ds WHERE ds.id = p.state_id) AS state
        FROM action_policies ap JOIN policy p ON p.id = ap.policy_id
       WHERE ap.action_id = $1 ORDER BY p.title`,
     [actionId]

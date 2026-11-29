@@ -17,10 +17,12 @@ vi.mock('@/lib/apiService', () => ({
 
 const fueling: Policy = {
   id: 'p-fuel', title: 'Fueling a vehicle', description_text: 'Purchase a full tank.', reasoning: 'To track km/l.',
+  state: 'A vehicle needs fuel', state_id: 's-fuel',
   status: 'active', action_count: 189, sources: [],
 };
 const wine: Policy = {
   id: 'p-wine', title: 'Making bignay wine', description_text: 'Use ripe fruit.', reasoning: null, status: 'active', action_count: 0,
+  state: null, state_id: null,
   sources: [
     { type: 'observation', id: 'obs-1', text: '<p>Mae\'s recipe.</p>', date: '2026-11-26T06:00:00Z', by: 'Stefan' },
     { type: 'experience', id: 'exp-1', text: null, date: null, by: null },
@@ -55,6 +57,7 @@ describe('Policies page', () => {
     click('Fueling a vehicle');
     expect(screen.getByText('Purchase a full tank.')).toBeInTheDocument();
     expect(screen.getByText('To track km/l.')).toBeInTheDocument();
+    expect(screen.getByText('State: A vehicle needs fuel')).toBeInTheDocument();
     expect(screen.getByText('Used by 189 actions')).toBeInTheDocument();
     click('Making bignay wine');
     expect(screen.getByRole('link', { name: /Observation · Stefan · Nov 26, 2026/ })).toHaveAttribute('href', '/observations/edit/obs-1');
@@ -85,9 +88,11 @@ describe('Policies page', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     type('Title', 'Grease bearings');
     type('Policy', 'Grease them monthly.');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    type('State', 'A bearing is dry');
     click('Save');
     await waitFor(() => expect(apiService.post).toHaveBeenCalledWith('/policies', {
-      title: 'Grease bearings', description_text: 'Grease them monthly.', reasoning: '',
+      title: 'Grease bearings', state: 'A bearing is dry', description_text: 'Grease them monthly.', reasoning: '',
     }));
   });
 
@@ -98,7 +103,7 @@ describe('Policies page', () => {
     type('Reasoning (optional)', 'To find vehicle trouble.');
     click('Save');
     await waitFor(() => expect(apiService.put).toHaveBeenCalledWith('/policies/p-fuel', {
-      title: 'Fueling a vehicle', description_text: 'Purchase a full tank.', reasoning: 'To find vehicle trouble.',
+      title: 'Fueling a vehicle', state: 'A vehicle needs fuel', description_text: 'Purchase a full tank.', reasoning: 'To find vehicle trouble.',
     }));
     expect(apiService.post).not.toHaveBeenCalled();
   });
@@ -125,8 +130,20 @@ describe('Policies page', () => {
     click('Save as new policy and retire this one');
     await waitFor(() => expect(apiService.put).toHaveBeenCalledWith('/policies/p-fuel', { status: 'deprecated' }));
     expect(apiService.post).toHaveBeenCalledWith('/policies', {
-      title: 'Fueling a vehicle', description_text: 'Record every fill.', reasoning: 'To track km/l.',
+      title: 'Fueling a vehicle', state_id: 's-fuel', description_text: 'Record every fill.', reasoning: 'To track km/l.',
     });
+  });
+
+  it('asks about a changed state too, and gives the new policy that state', async () => {
+    await show();
+    click('Fueling a vehicle');
+    click('Edit');
+    type('State', 'A motorbike needs fuel');
+    click('Save');
+    click('Save as new policy and retire this one');
+    await waitFor(() => expect(apiService.post).toHaveBeenCalledWith('/policies', {
+      title: 'Fueling a vehicle', state: 'A motorbike needs fuel', description_text: 'Purchase a full tank.', reasoning: 'To track km/l.',
+    }));
   });
 
   it('retires only after confirming, and removes only the source chosen', async () => {

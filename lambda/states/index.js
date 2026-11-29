@@ -392,6 +392,7 @@ async function listStates(event, authContext, headers) {
         AND (s.state_text IS NULL OR s.state_text NOT LIKE '[stale][summary:%')
         AND (s.state_text IS NULL OR s.state_text NOT LIKE '[photo_analysis]%')
         AND (s.state_text IS NULL OR s.state_text NOT LIKE '[azolla_duckweed_observation]%')
+        AND NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = s.id)
 
       GROUP BY s.id, s.organization_id, s.state_text, s.captured_by, s.captured_at, s.created_at, s.updated_at, om.full_name
       ORDER BY s.captured_at DESC
@@ -616,6 +617,14 @@ async function writeClientCaptureMetadata(client, photo) {
       original_height = COALESCE(photo_metadata_extractions.original_height, EXCLUDED.original_height),
       updated_at = NOW()
   `);
+}
+
+// A state a policy points to is that policy's, not an observation: only the
+// policies service changes it.
+const POLICY_STATE_REFUSAL = 'This is the state of a policy: change it through the policy';
+async function isPolicyState(client, stateId) {
+  const result = await client.query('SELECT 1 FROM policy WHERE state_id::text = $1 LIMIT 1', [String(stateId)]);
+  return result.rows.length > 0;
 }
 
 // An existing_state link (entity_id = an action) marks the state as that
@@ -908,6 +917,10 @@ async function updateState(event, id, authContext, headers) {
       await client.query('ROLLBACK');
       return errorResponse(403, 'This record cannot be edited here', headers);
     }
+    if (await isPolicyState(client, id)) {
+      await client.query('ROLLBACK');
+      return errorResponse(403, POLICY_STATE_REFUSAL, headers);
+    }
     
     // Check if user is creator or has admin permission
     const isCreator = state.captured_by === userId;
@@ -1127,6 +1140,9 @@ async function deleteState(id, authContext, headers) {
     }
     if (isPositiveSumRecord(existing.rows[0].state_text)) {
       return errorResponse(403, 'This record cannot be deleted here', headers);
+    }
+    if (await isPolicyState(client, id)) {
+      return errorResponse(403, POLICY_STATE_REFUSAL, headers);
     }
     const isCreator = String(existing.rows[0].captured_by) === String(authContext.user_id);
     if (!isCreator && !authContext.permissions?.includes('data:write:all')) {
