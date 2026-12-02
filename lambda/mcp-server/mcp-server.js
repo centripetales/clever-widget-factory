@@ -5,7 +5,7 @@ import { generateEmbedding } from './embeddings.js';
 import {
   createAction, updateAction, createObservation, updateObservation, planToHtml,
   createSnapshot, updateSnapshot, deleteSnapshot,
-  changeStock, createAsset, updateAsset,
+  changeStock, createAsset, updateAsset, deletePart,
   createExperience, updateExperience, deleteExperience,
   createModel, linkModel, createMetric, createEntityMetric, deleteObservation, deleteMetric, updateMetric, createFinancialRecord, updateFinancialRecord, deleteFinancialRecord,
   findSimilarOrganizations, createOrganization, saveFinancialRecordPurchases, getTransactionAction, createTransactionAction,
@@ -482,6 +482,27 @@ async function memberRole(cognitoUserId, orgId) {
     `SELECT role FROM organization_members WHERE cognito_user_id::text = $1 AND organization_id = $2 AND is_active = true`,
     [cognitoUserId, orgId]
   )).rows[0]?.role);
+}
+
+// The parts among these ids, in these orgs (any org when null: a superadmin), with how much history
+// each has (stock changes and orders, which go with it when it is deleted).
+async function partsWithHistory(ids, orgIds) {
+  return withDbClient(async (client) => (await client.query(
+    `SELECT p.id::text AS id, p.organization_id, p.name,
+            (SELECT COUNT(*) FROM parts_history h WHERE h.part_id = p.id) AS history_count,
+            (SELECT COUNT(*) FROM parts_orders o WHERE o.part_id = p.id) AS order_count
+     FROM parts p WHERE p.id::text = ANY($1::text[]) AND ($2::uuid[] IS NULL OR p.organization_id = ANY($2::uuid[]))`,
+    [ids, orgIds]
+  )).rows);
+}
+
+// Superadmin: an active admin in more than one organization (the same signal
+// the experiences service uses).
+async function isSuperadmin(cognitoUserId) {
+  return withDbClient(async (client) => Number((await client.query(
+    `SELECT COUNT(*) AS n FROM organization_members WHERE cognito_user_id::text = $1 AND role = 'admin' AND is_active = true`,
+    [cognitoUserId]
+  )).rows[0]?.n) > 1);
 }
 
 // The fields given, as the parts and tools service takes them, in one org.
@@ -3199,6 +3220,94 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         return { content: [{ type: 'text', text: `Could not remove the asset: ${err.message}` }], isError: true };
       }
     }
+  );
+
+  // One stock item, or a batch (superadmin only). A part with history (stock
+  // changes or orders) is only deleted after the person has seen what goes.
+  const deletePartsHandler = ({ batch }) => async ({ part_ids, part_id, confirm }) => {
+    const ids = batch ? [...new Set(part_ids)] : [part_id];
+    console.log(batch ? 'delete_parts called with:' : 'delete_part called with:', JSON.stringify({ ids, confirm }));
+    if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
+    if (!canWrite) {
+      return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow deleting parts.');
+    }
+    try {
+      const superadmin = await isSuperadmin(cognitoUserId);
+      if (batch && !superadmin) {
+        return refuse('Only a superadmin (an admin of more than one organization) can delete parts in a batch.');
+      }
+      // Others delete only in organizations they belong to; a superadmin in any.
+      const found = await partsWithHistory(ids, superadmin ? null : accessibleOrgIds);
+      const missing = ids.filter((id) => !found.some((p) => p.id === id));
+      if (!batch && missing.length > 0) return NOT_AN_ASSET(part_id);
+      if (!batch && !superadmin && await memberRole(cognitoUserId, found[0].organization_id) !== 'admin') {
+        return refuse('Only admins can delete a part, as in the app.');
+      }
+      const withHistory = found.filter((p) => Number(p.history_count) + Number(p.order_count) > 0);
+      const describe = (p) => ({ part_id: p.id, name: p.name, stock_changes: Number(p.history_count), orders: Number(p.order_count) });
+      if (withHistory.length > 0 && confirm !== true) {
+        return { content: [{ type: 'text', text: JSON.stringify({
+          deleted: false,
+          will_delete: found.map(describe),
+          not_found: missing,
+          next: 'Nothing has been deleted. These have history that goes with them and cannot be recovered. Show this to the person; only if they say yes, call again with confirm: true.',
+        }, null, 2) }] };
+      }
+      const results = [];
+      for (const p of found) {
+        try {
+          await deletePart({ cognitoUserId, orgId: p.organization_id, partId: p.id });
+          console.log('delete_part: deleted', p.id);
+          results.push({ part_id: p.id, name: p.name, deleted: true });
+        } catch (err) {
+          console.log('delete_part failed:', p.id, err.message);
+          results.push({ part_id: p.id, name: p.name, deleted: false, error: err.message });
+        }
+      }
+      const out = batch ? { results, not_found: missing } : results[0];
+      return { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], ...(results.some((r) => !r.deleted) && { isError: true }) };
+    } catch (err) {
+      console.log('delete_part failed:', err.message);
+      return refuse(`Could not delete the part: ${err.message}`);
+    }
+  };
+
+  server.registerTool(
+    'delete_part',
+    {
+      title: 'Delete a part',
+      description:
+        'Delete a part (stock item) that should not have been recorded, as the app\'s delete does. Admins ' +
+        'of its organization only (a superadmin, in any). A part with no history is deleted at once. One with history (stock changes or orders) loses ' +
+        'it too, which cannot be undone, so it takes two calls: the first, without confirm, deletes nothing ' +
+        'and returns what would go; show it to the person and, only once they say yes, call again with ' +
+        'confirm: true. Read the part back (name) to the person and only call this once they say yes.',
+      inputSchema: {
+        part_id: z.string().describe('The part\'s asset_id from search_assets'),
+        confirm: z.boolean().optional().describe('true only after the person has said yes to deleting what the first call returned'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    },
+    deletePartsHandler({ batch: false })
+  );
+
+  server.registerTool(
+    'delete_parts',
+    {
+      title: 'Delete parts in a batch',
+      description:
+        'Delete several parts (stock items) at once. Superadmin only (an admin of more than one ' +
+        'organization). Parts with no history are deleted at once; if any has history (stock changes or ' +
+        'orders), nothing is deleted until the person has seen what goes: the first call, without confirm, ' +
+        'returns it; only once they say yes, call again with confirm: true. This cannot be undone. Each ' +
+        'part is reported as deleted or with its error.',
+      inputSchema: {
+        part_ids: z.array(z.string()).min(1).max(100).describe('The parts\' asset_ids from search_assets'),
+        confirm: z.boolean().optional().describe('true only after the person has said yes to deleting what the first call returned'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    },
+    deletePartsHandler({ batch: true })
   );
 
   server.registerTool(
