@@ -2693,13 +2693,13 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           // The app's rule: both quantities set and current below minimum.
           const parts = await withDbClient(async (client) => (await client.query(
             `SELECT p.id::text AS asset_id, p.name, p.category, p.current_quantity, p.minimum_quantity, p.unit,
-                    p.cost_per_unit, p.supplier, p.storage_location
+                    p.cost_per_unit, p.supplier, p.storage_location, COUNT(*) OVER() AS total
              FROM parts p
              WHERE p.organization_id = ANY($1::uuid[])
                AND p.current_quantity IS NOT NULL AND p.minimum_quantity IS NOT NULL
                AND p.current_quantity < p.minimum_quantity
                AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%')
-             ORDER BY p.current_quantity / NULLIF(p.minimum_quantity, 0) NULLS FIRST, p.name
+             ORDER BY p.current_quantity / NULLIF(p.minimum_quantity, 0) NULLS FIRST, p.name, p.id
              LIMIT $3 OFFSET $4`,
             [accessibleOrgIds, query || null, limit || 100, ((page || 1) - 1) * (limit || 100)]
           )).rows);

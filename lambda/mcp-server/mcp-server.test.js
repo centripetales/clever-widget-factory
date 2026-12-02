@@ -650,6 +650,8 @@ describe('search_assets low_stock', () => {
     rows = [{ asset_id: 'part-1', name: 'Bolt', total: '4' }];
     const client = await connect(['org-a']);
     const result = JSON.parse((await client.callTool({ name: 'search_assets', arguments: { low_stock: true, page: 2, limit: 3 } })).content[0].text);
+    assert.match(queries[0].sql, /COUNT\(\*\) OVER\(\) AS total/);
+    assert.match(queries[0].sql, /p\.name, p\.id\s+LIMIT \$3 OFFSET \$4/);
     assert.deepStrictEqual(queries[0].params, [['org-a'], null, 3, 3]);
     assert.strictEqual(result.has_more, false);
     assert.strictEqual(result.total, 4);
