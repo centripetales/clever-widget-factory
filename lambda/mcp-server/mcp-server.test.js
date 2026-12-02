@@ -630,8 +630,29 @@ describe('search_assets low_stock', () => {
     const client = await connect(['org-a', 'org-b']);
     const result = await client.callTool({ name: 'search_assets', arguments: { low_stock: true } });
     assert.match(queries[0].sql, /p\.current_quantity < p\.minimum_quantity/);
-    assert.deepStrictEqual(queries[0].params, [['org-a', 'org-b'], null, 100]);
+    assert.deepStrictEqual(queries[0].params, [['org-a', 'org-b'], null, 100, 0]);
     assert.strictEqual(JSON.parse(result.content[0].text)[0].name, 'Tick buster Fipronil');
+  });
+
+  test('type lists a page of parts in name order, with where the page stands', async () => {
+    rows = [{ asset_id: 'part-1', name: 'Bolt', total: '23' }, { asset_id: 'part-2', name: 'Nut', total: '23' }];
+    const client = await connect(['org-a']);
+    const second = JSON.parse((await client.callTool({ name: 'search_assets', arguments: { type: 'part', page: 2, limit: 2 } })).content[0].text);
+    assert.match(queries[0].sql, /ORDER BY name, id LIMIT \$3 OFFSET \$4/);
+    assert.deepStrictEqual(queries[0].params, [['org-a'], null, 2, 2]);
+    assert.deepStrictEqual({ ...second, assets: undefined }, { page: 2, page_size: 2, total: 23, has_more: true, assets: undefined });
+    assert.deepStrictEqual(second.assets.map((a) => [a.type, a.name]), [['part', 'Bolt'], ['part', 'Nut']]);
+    rows = [];
+    assert.match((await client.callTool({ name: 'search_assets', arguments: { type: 'tool', page: 9 } })).content[0].text, /No more/);
+  });
+
+  test('low_stock with a page is paged too', async () => {
+    rows = [{ asset_id: 'part-1', name: 'Bolt', total: '4' }];
+    const client = await connect(['org-a']);
+    const result = JSON.parse((await client.callTool({ name: 'search_assets', arguments: { low_stock: true, page: 2, limit: 3 } })).content[0].text);
+    assert.deepStrictEqual(queries[0].params, [['org-a'], null, 3, 3]);
+    assert.strictEqual(result.has_more, false);
+    assert.strictEqual(result.total, 4);
   });
 
   test('a search without a query or low_stock is refused', async () => {
