@@ -496,6 +496,11 @@ async function partsWithHistory(ids, orgIds) {
   )).rows);
 }
 
+// One page of a listing, with where it stands: total is every match, not just this page.
+function pageOf(items, total, page, size, key) {
+  return { page, page_size: size, total: Number(total), has_more: page * size < Number(total), [key]: items };
+}
+
 // Superadmin: an active admin in more than one organization (the same signal
 // the experiences service uses).
 async function isSuperadmin(cognitoUserId) {
@@ -2668,15 +2673,20 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         'Tools and parts list their metrics — the readings an observation of them can record. A metric\'s details ' +
         'say how to measure it and how to read it; follow them when charting or analysing readings. ' +
         'low_stock lists the parts below their minimum quantity, like the app\'s Low Stock filter, with ' +
-        'quantities, unit cost and supplier — use it to plan purchases.',
+        'quantities, unit cost and supplier — use it to plan purchases. ' +
+        'To go through all the parts (or all the tools), or the low-stock parts, a page at a time, give type ' +
+        '(or low_stock) with page: 1, then 2, and so on until has_more is false; query then narrows by name. ' +
+        'Pages are in name order and hold limit assets (default 10, up to 100).',
       inputSchema: {
-        query: z.string().min(1).optional().describe('Name or topic, e.g. "azolla pond" or "inverter". Required unless low_stock; with low_stock it narrows by name.'),
+        query: z.string().min(1).optional().describe('Name or topic, e.g. "azolla pond" or "inverter". Required unless low_stock or type; with those it narrows by name.'),
         low_stock: z.boolean().optional().describe('Only parts below their minimum quantity'),
-        limit: z.number().int().min(1).max(100).optional().describe('Max results, default 10 (100 with low_stock)'),
+        type: z.enum(['tool', 'part']).optional().describe('List every tool, or every part, in name order, a page at a time (give page)'),
+        page: z.number().int().min(1).optional().describe('Which page, from 1, with type or low_stock; the answer says has_more'),
+        limit: z.number().int().min(1).max(100).optional().describe('Max results (the page size), default 10 (100 with low_stock)'),
       },
     },
-    async ({ query, low_stock, limit }) => {
-      console.log('search_assets called with:', JSON.stringify({ query, low_stock, limit }));
+    async ({ query, low_stock, type, page, limit }) => {
+      console.log('search_assets called with:', JSON.stringify({ query, low_stock, type, page, limit }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (low_stock) {
         try {
@@ -2690,17 +2700,38 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
                AND p.current_quantity < p.minimum_quantity
                AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%')
              ORDER BY p.current_quantity / NULLIF(p.minimum_quantity, 0) NULLS FIRST, p.name
-             LIMIT $3`,
-            [accessibleOrgIds, query || null, limit || 100]
+             LIMIT $3 OFFSET $4`,
+            [accessibleOrgIds, query || null, limit || 100, ((page || 1) - 1) * (limit || 100)]
           )).rows);
           console.log(`search_assets low_stock: -> ${parts.length} parts`);
-          if (parts.length === 0) return { content: [{ type: 'text', text: 'No parts are below their minimum quantity.' }] };
-          return { content: [{ type: 'text', text: JSON.stringify(parts.map((p) => ({ type: 'part', ...p })), null, 2) }] };
+          if (parts.length === 0) return { content: [{ type: 'text', text: page > 1 ? 'No more parts on this page.' : 'No parts are below their minimum quantity.' }] };
+          const listed = parts.map(({ total, ...p }) => ({ type: 'part', ...p }));
+          return { content: [{ type: 'text', text: JSON.stringify(page ? pageOf(listed, parts[0].total, page, limit || 100, 'assets') : listed, null, 2) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: `Error listing low stock: ${err.message}` }], isError: true };
         }
       }
-      if (!query) return { content: [{ type: 'text', text: 'Give a query, or low_stock: true.' }], isError: true };
+      if (type) {
+        const size = limit || DEFAULT_LIMIT;
+        try {
+          const rows = await withDbClient(async (client) => (await client.query(
+            type === 'part'
+              ? `SELECT id::text AS asset_id, name, category, current_quantity, minimum_quantity, unit, supplier, COUNT(*) OVER() AS total
+                 FROM parts WHERE organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
+                 ORDER BY name, id LIMIT $3 OFFSET $4`
+              : `SELECT id::text AS asset_id, name, category, status::text AS status, COUNT(*) OVER() AS total
+                 FROM tools WHERE organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
+                 ORDER BY name, id LIMIT $3 OFFSET $4`,
+            [accessibleOrgIds, query || null, size, ((page || 1) - 1) * size]
+          )).rows);
+          console.log(`search_assets ${type} page ${page || 1}: -> ${rows.length}`);
+          if (rows.length === 0) return { content: [{ type: 'text', text: (page || 1) > 1 ? 'No more assets on this page.' : `No ${type}s matched.` }] };
+          return { content: [{ type: 'text', text: JSON.stringify(pageOf(rows.map(({ total, ...r }) => ({ type, ...r })), rows[0].total, page || 1, size, 'assets'), null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error listing assets: ${err.message}` }], isError: true };
+        }
+      }
+      if (!query) return { content: [{ type: 'text', text: 'Give a query, or low_stock: true, or type.' }], isError: true };
       const effectiveLimit = limit || DEFAULT_LIMIT;
       try {
         const results = await withDbClient(async (client) => {
