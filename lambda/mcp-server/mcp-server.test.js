@@ -1405,6 +1405,77 @@ describe('create_asset and update_asset', () => {
     assert.strictEqual(invocations.length, 1);
   });
 
+  describe('delete_part and delete_parts', () => {
+    const part = (id, history = 0, orders = 0) => ({ id, organization_id: 'org-a', name: `Part ${id}`, history_count: String(history), order_count: String(orders) });
+    const partsDb = (role, parts, admins = 2) => (sql) => {
+      if (sql.includes('FROM parts p')) return parts;
+      if (sql.includes('COUNT(*) AS n')) return [{ n: String(admins) }];
+      if (sql.includes('SELECT role')) return [{ role }];
+      return [];
+    };
+
+    test('a part without history is deleted at once, through the core service in its org', async () => {
+      rows = partsDb('admin', [part('part-1')], 1);
+      const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+      const result = await client.callTool({ name: 'delete_part', arguments: { part_id: 'part-1' } });
+      assert.strictEqual(result.isError, undefined);
+      const [{ functionName, event }] = invocations;
+      assert.strictEqual(functionName, 'cwf-core-lambda');
+      assert.strictEqual(event.httpMethod, 'DELETE');
+      assert.strictEqual(event.path, '/api/parts/part-1');
+      assert.strictEqual(event.headers['X-Organization-Id'], 'org-a');
+      assert.strictEqual(JSON.parse(result.content[0].text).deleted, true);
+    });
+
+    test('a part with history needs confirm; non-admins and unknown parts are refused', async () => {
+      rows = partsDb('admin', [part('part-1', 3, 1)], 1);
+      const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+      const first = JSON.parse((await client.callTool({ name: 'delete_part', arguments: { part_id: 'part-1' } })).content[0].text);
+      assert.strictEqual(first.deleted, false);
+      assert.deepStrictEqual(first.will_delete, [{ part_id: 'part-1', name: 'Part part-1', stock_changes: 3, orders: 1 }]);
+      assert.strictEqual(invocations.length, 0);
+      await client.callTool({ name: 'delete_part', arguments: { part_id: 'part-1', confirm: true } });
+      assert.strictEqual(invocations.length, 1);
+      rows = partsDb('contributor', [part('part-2')], 1);
+      assert.match((await client.callTool({ name: 'delete_part', arguments: { part_id: 'part-2' } })).content[0].text, /Only admins/);
+      rows = partsDb('admin', [], 1);
+      assert.strictEqual((await client.callTool({ name: 'delete_part', arguments: { part_id: 'nope' } })).isError, true);
+      assert.strictEqual(invocations.length, 1);
+    });
+
+    test('a superadmin deletes in an org they are not a member of; others only in their own', async () => {
+      const elsewhere = { ...part('part-9'), organization_id: 'org-z' };
+      const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+      rows = partsDb('admin', [elsewhere], 2);
+      await client.callTool({ name: 'delete_part', arguments: { part_id: 'part-9' } });
+      assert.strictEqual(invocations[0].event.headers['X-Organization-Id'], 'org-z');
+      assert.strictEqual(queries.find((q) => q.sql.includes('FROM parts p')).params[1], null);
+      queries.length = 0;
+      rows = partsDb('admin', [], 1);
+      await client.callTool({ name: 'delete_part', arguments: { part_id: 'part-9' } });
+      assert.deepStrictEqual(queries.find((q) => q.sql.includes('FROM parts p')).params[1], ['org-a']);
+      assert.strictEqual(invocations.length, 1);
+    });
+
+    test('the batch is superadmin only, waits for confirm when any part has history, and reports each part', async () => {
+      const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+      rows = partsDb('admin', [part('part-1')], 1);
+      const refused = await client.callTool({ name: 'delete_parts', arguments: { part_ids: ['part-1'] } });
+      assert.match(refused.content[0].text, /superadmin/);
+      rows = partsDb('admin', [part('part-1'), part('part-2', 2)]);
+      const first = JSON.parse((await client.callTool({ name: 'delete_parts', arguments: { part_ids: ['part-1', 'part-2', 'gone'] } })).content[0].text);
+      assert.strictEqual(first.deleted, false);
+      assert.deepStrictEqual(first.not_found, ['gone']);
+      assert.strictEqual(invocations.length, 0);
+      const done = JSON.parse((await client.callTool({ name: 'delete_parts', arguments: { part_ids: ['part-1', 'part-2'], confirm: true } })).content[0].text);
+      assert.deepStrictEqual(done.results.map((r) => r.deleted), [true, true]);
+      assert.strictEqual(invocations.length, 2);
+      rows = partsDb('admin', [part('part-3')]);
+      await client.callTool({ name: 'delete_parts', arguments: { part_ids: ['part-3'] } });
+      assert.strictEqual(invocations.length, 3);
+    });
+  });
+
   test('nothing to change, or an asset outside the caller orgs, changes nothing', async () => {
     rows = db('admin');
     const client = await connect(['org-a'], 'Stefan Hamilton', writer);

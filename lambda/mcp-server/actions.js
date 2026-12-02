@@ -129,6 +129,12 @@ export async function createTransactionAction({ cognitoUserId, orgId, recordId, 
   return (await invokeApp('cwf-actions-lambda', `/api/financial-records/${recordId}/action`, { other_org_id: otherOrgId }, { cognitoUserId, orgId })).data;
 }
 
+// Removes a stock item with its stock history and orders, in its org, as the
+// app's delete does. It cannot be undone.
+export async function deletePart({ cognitoUserId, orgId, partId }) {
+  return invokeApp('cwf-core-lambda', `/api/parts/${partId}`, {}, { cognitoUserId, orgId }, { method: 'DELETE', id: partId });
+}
+
 // A new tool or part, through the parts and tools service as the app's add
 // form does, in the primary org (none given).
 export async function createAsset({ cognitoUserId, type, asset }) {
