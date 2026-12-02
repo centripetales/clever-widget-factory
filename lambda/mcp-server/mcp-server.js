@@ -3215,6 +3215,34 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
   };
 
   server.registerTool(
+    'list_organizations',
+    {
+      title: 'List organizations',
+      description:
+        'Superadmin only. Every active organization in CWF with its id, to find the organization_id for ' +
+        'list_organization_members, add_organization_member or set_organization_member. Give name to narrow it.',
+      inputSchema: {
+        name: z.string().optional().describe('Only organizations whose name contains this'),
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    },
+    async ({ name }) => {
+      try {
+        const refused = await memberToolRefusal(false);
+        if (refused) return refused;
+        const organizations = await withDbClient(async (client) => (await client.query(
+          `SELECT id, name FROM organizations WHERE is_active IS NOT FALSE AND ($1::text IS NULL OR name ILIKE '%' || $1 || '%') ORDER BY name`,
+          [name ?? null]
+        )).rows);
+        return { content: [{ type: 'text', text: JSON.stringify({ organizations }, null, 2) }] };
+      } catch (err) {
+        console.log('list_organizations failed:', err.message);
+        return refuse(`Could not list the organizations: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
     'list_organization_members',
     {
       title: 'List an organization\'s members',

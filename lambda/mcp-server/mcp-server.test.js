@@ -1343,6 +1343,15 @@ describe('list_organization_members and set_organization_member', () => {
     assert.strictEqual((await (await connect(['org-a'], 'S', writer)).callTool({ name: 'list_organization_members', arguments: { organization_id: 'org-new' } })).isError, true);
   });
 
+  test('lists organizations for a superadmin only, narrowed by name', async () => {
+    rows = (sql) => sql.includes('COUNT(*) AS n FROM organization_members WHERE cognito_user_id') ? [{ n: 2 }] : sql.includes('FROM organizations') ? [{ id: 'org-new', name: 'Capiz' }] : [];
+    const out = JSON.parse((await (await connect(['org-a'], 'S', writer)).callTool({ name: 'list_organizations', arguments: { name: 'Cap' } })).content[0].text);
+    assert.deepStrictEqual(out.organizations, [{ id: 'org-new', name: 'Capiz' }]);
+    assert.deepStrictEqual(queries.at(-1).params, ['Cap']);
+    rows = db({ superadmin: false });
+    assert.strictEqual((await (await connect(['org-a'], 'S', writer)).callTool({ name: 'list_organizations', arguments: {} })).isError, true);
+  });
+
   test('changes the role and reactivates', async () => {
     rows = db({ member: { ...maria, is_active: false } });
     const out = JSON.parse((await set(await connect(['org-a'], 'S', writer), { role: 'contributor', is_active: true })).content[0].text);
