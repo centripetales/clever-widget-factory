@@ -1,5 +1,5 @@
-import { useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState, useCallback, useEffect } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -16,10 +16,11 @@ import {
 import { ArrowLeft, Loader2, Info, ScanText } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useFileUpload } from '@/hooks/useFileUpload';
-import { useCreateFinancialRecord } from '@/hooks/useFinancialRecords';
+import { useCreateFinancialRecord, useFinancialRecord } from '@/hooks/useFinancialRecords';
 import { useToast } from '@/components/ui/use-toast';
 import { StockSelector } from '@/components/StockSelector';
 import { processStockAdjustment } from '@/lib/utils';
+import { creditStatus, peso } from '@/lib/credit';
 import { ReadingReview } from '@/components/ReadingReview';
 import { financialRecordsService, type ExtractedReading } from '@/services/financialRecordsService';
 import {
@@ -43,7 +44,16 @@ export default function RecordFinancialRecord() {
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'SCash' | 'GCash' | 'Wise'>('Cash');
+  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'SCash' | 'GCash' | 'Wise' | 'Credit'>('Cash');
+  // A payment on a Credit sale: the sale it is for, and what is still owed on it
+  const saleId = useSearchParams()[0].get('paymentFor') ?? '';
+  const { data: sale } = useFinancialRecord(saleId);
+  const owed = sale ? creditStatus(sale).owed : null;
+  useEffect(() => {
+    if (!sale) return;
+    setAmount((current) => current || String(Math.max(creditStatus(sale).owed, 0) || ''));
+    setDescription((current) => current || `Payment for: ${sale.description ?? ''}`);
+  }, [sale]);
   const [selectedStock, setSelectedStock] = useState<SelectedStockItem[]>([]);
   const [transactionDate, setTransactionDate] = useState<string>(() => {
     const now = new Date();
@@ -66,7 +76,10 @@ export default function RecordFinancialRecord() {
   }, [uploadFiles]);
 
   const parsedAmount = parseFloat(amount);
-  const isAmountValid = amount.trim() !== '' && !isNaN(parsedAmount);
+  const isAmountValid = amount.trim() !== '' && !isNaN(parsedAmount)
+    && (!saleId || (owed !== null && parsedAmount > 0));
+  // Money in is stored negative; a credit sale or a payment is always money in
+  const signedAmount = saleId || paymentMethod === 'Credit' ? -Math.abs(parsedAmount) : parsedAmount;
   const isDescriptionValid = description.trim().length > 0;
 
   const canSave =
@@ -85,7 +98,7 @@ export default function RecordFinancialRecord() {
       setReading(await financialRecordsService.readPhotos({
         photo_urls: uploadedPhotoUrls,
         description: description.trim(),
-        amount: parsedAmount,
+        amount: signedAmount,
         transaction_date: transactionDate,
       }));
     } catch (error) {
@@ -133,8 +146,9 @@ export default function RecordFinancialRecord() {
       const created = await createRecord.mutateAsync({
         transaction_date: transactionDate,
         description: description.trim(),
-        amount: parsedAmount,
+        amount: signedAmount,
         payment_method: paymentMethod,
+        payment_for: saleId || undefined,
         photos: uploadedPhotos.length > 0 ? uploadedPhotos.map((p, i) => ({
           photo_url: p.photo_url,
           photo_description: p.photo_description,
@@ -181,7 +195,7 @@ export default function RecordFinancialRecord() {
         description: 'Your financial record has been saved successfully.',
       });
 
-      navigate('/finances');
+      navigate(saleId ? `/financial-records/${saleId}` : '/finances');
     } catch (error) {
       console.error('Failed to save financial record:', error);
       toast({
@@ -201,8 +215,14 @@ export default function RecordFinancialRecord() {
           <ArrowLeft className="h-5 w-5" />
         </Button>
         <div>
-          <h1 className="text-2xl font-bold">Record Transaction</h1>
-          <p className="text-sm text-muted-foreground">Please upload a receipt and evidence of the purchase</p>
+          <h1 className="text-2xl font-bold">{saleId ? 'Record Payment' : 'Record Transaction'}</h1>
+          <p className="text-sm text-muted-foreground">
+            {!saleId
+              ? 'Please upload a receipt and evidence of the purchase'
+              : sale && owed !== null
+                ? `For: ${sale.description} (${peso(owed)} still owed)`
+                : 'Loading the sale...'}
+          </p>
         </div>
       </div>
 
@@ -211,7 +231,7 @@ export default function RecordFinancialRecord() {
         <CardContent className="pt-6 space-y-6">
           {/* Hero: Amount — large and prominent */}
           <div className="space-y-2">
-            <Label htmlFor="amount" className="text-sm text-muted-foreground">Amount</Label>
+            <Label htmlFor="amount" className="text-sm text-muted-foreground">{saleId ? 'Amount received' : 'Amount'}</Label>
             <Input
               id="amount"
               type="number"
@@ -222,7 +242,18 @@ export default function RecordFinancialRecord() {
               className="text-3xl h-14 font-semibold"
               disabled={isSaving}
             />
-            <p className="text-xs text-muted-foreground">Use negative for reloads or income</p>
+            <p className="text-xs text-muted-foreground">
+              {saleId
+                ? 'The full amount or part of it'
+                : paymentMethod === 'Credit'
+                  ? 'The sale total the customer has yet to pay'
+                  : 'Use negative for reloads or income'}
+            </p>
+            {owed !== null && parsedAmount > owed && (
+              <p className="text-sm font-medium text-amber-600">
+                This is {peso(parsedAmount - Math.max(owed, 0))} more than is owed. You can still save it.
+              </p>
+            )}
           </div>
 
           {/* Core fields: Method + Date — stacked, labels above */}
@@ -231,7 +262,7 @@ export default function RecordFinancialRecord() {
               <Label htmlFor="payment-method" className="text-sm text-muted-foreground">Payment Method</Label>
               <Select
                 value={paymentMethod}
-                onValueChange={(val) => setPaymentMethod(val as 'Cash' | 'SCash' | 'GCash' | 'Wise')}
+                onValueChange={(val) => setPaymentMethod(val as 'Cash' | 'SCash' | 'GCash' | 'Wise' | 'Credit')}
                 disabled={isSaving}
               >
                 <SelectTrigger id="payment-method">
@@ -242,6 +273,7 @@ export default function RecordFinancialRecord() {
                   <SelectItem value="SCash">SCash</SelectItem>
                   <SelectItem value="GCash">GCash</SelectItem>
                   <SelectItem value="Wise">Wise</SelectItem>
+                  {!saleId && <SelectItem value="Credit">Credit (not yet paid)</SelectItem>}
                 </SelectContent>
               </Select>
             </div>
@@ -271,29 +303,31 @@ export default function RecordFinancialRecord() {
           </div>
 
           {/* Optional stock adjustment — e.g. selling or buying inventory */}
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <Label className="text-sm text-muted-foreground">Adjust Stock</Label>
-              <TooltipProvider>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Info className="h-4 w-4 text-muted-foreground cursor-help" />
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    <p>
-                      If this transaction involved inventory, record the change here. Enter a
-                      positive quantity to remove stock (e.g. a sale), or negative to add stock
-                      (e.g. a purchase).
-                    </p>
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
+          {!saleId && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Label className="text-sm text-muted-foreground">Adjust Stock</Label>
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Info className="h-4 w-4 text-muted-foreground cursor-help" />
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      <p>
+                        If this transaction involved inventory, record the change here. Enter a
+                        positive quantity to remove stock (e.g. a sale), or negative to add stock
+                        (e.g. a purchase).
+                      </p>
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              </div>
+              <StockSelector
+                selectedStock={selectedStock}
+                onStockChange={setSelectedStock}
+              />
             </div>
-            <StockSelector
-              selectedStock={selectedStock}
-              onStockChange={setSelectedStock}
-            />
-          </div>
+          )}
 
           {/* Photos — evidence, secondary to core data */}
           <div className="space-y-2">
@@ -321,7 +355,7 @@ export default function RecordFinancialRecord() {
                   Discard
                 </Button>
               </div>
-              <ReadingReview reading={reading} onChange={setReading} recordAmount={parsedAmount} disabled={isSaving} />
+              <ReadingReview reading={reading} onChange={setReading} recordAmount={signedAmount} disabled={isSaving} />
             </div>
           )}
         </CardContent>

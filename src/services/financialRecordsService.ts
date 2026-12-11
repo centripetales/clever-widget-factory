@@ -20,14 +20,15 @@ export interface CreateFinancialRecordRequest {
   transaction_date: string;
   description: string;
   amount: number;
-  payment_method: 'Cash' | 'SCash' | 'GCash' | 'Wise';
+  payment_method: 'Cash' | 'SCash' | 'GCash' | 'Wise' | 'Credit';
+  payment_for?: string;
   photos?: { photo_url: string; photo_description?: string; photo_order: number }[];
 }
 
 export interface UpdateFinancialRecordRequest {
   transaction_date?: string;
   amount?: number;
-  payment_method?: 'Cash' | 'SCash' | 'GCash' | 'Wise';
+  payment_method?: 'Cash' | 'SCash' | 'GCash' | 'Wise' | 'Credit';
   description?: string;
   photos?: { photo_url: string; photo_description?: string; photo_order: number }[];
 }
@@ -126,6 +127,7 @@ export class FinancialRecordsService {
       return {
         records: data.records || [],
         running_balance: data.running_balance ?? 0,
+        credit_owed: data.credit_owed ?? 0,
         total_count: data.total_count ?? 0,
       };
     } catch (error) {
