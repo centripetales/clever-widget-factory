@@ -87,6 +87,9 @@ mock.method(LambdaClient.prototype, 'send', async (command) => {
   if (command.input.FunctionName === 'cwf-core-lambda') {
     return { Payload: Buffer.from(JSON.stringify({ statusCode: 201, body: JSON.stringify({ data: { id: 'h-1' }, part: { id: body.part_id, current_quantity: '8.000' } }) })) };
   }
+  if (event.path.endsWith('/invite-user')) {
+    return { Payload: Buffer.from(JSON.stringify({ statusCode: 200, body: JSON.stringify({ success: true, emailSent: true, inviteLink: 'x' }) })) };
+  }
   if (event.path.endsWith('/positive-sum/organizations')) {
     if (event.httpMethod === 'GET') {
       return { Payload: Buffer.from(JSON.stringify({ statusCode: 200, body: JSON.stringify({ data: event.queryStringParameters.name === 'Prince Sand' ? [{ id: 'org-prince', name: 'Prince' }] : [] }) })) };
@@ -650,6 +653,8 @@ describe('search_assets low_stock', () => {
     rows = [{ asset_id: 'part-1', name: 'Bolt', total: '4' }];
     const client = await connect(['org-a']);
     const result = JSON.parse((await client.callTool({ name: 'search_assets', arguments: { low_stock: true, page: 2, limit: 3 } })).content[0].text);
+    assert.match(queries[0].sql, /COUNT\(\*\) OVER\(\) AS total/);
+    assert.match(queries[0].sql, /p\.name, p\.id\s+LIMIT \$3 OFFSET \$4/);
     assert.deepStrictEqual(queries[0].params, [['org-a'], null, 3, 3]);
     assert.strictEqual(result.has_more, false);
     assert.strictEqual(result.total, 4);
@@ -1268,6 +1273,103 @@ describe('create_organization', () => {
     const reader = await connect(['org-a'], 'Stefan Hamilton', { cognitoUserId: 'cognito-1' });
     assert.strictEqual((await reader.callTool({ name: 'create_organization', arguments: { name: 'Prince' } })).isError, true);
     assert.strictEqual(invocations.length, 0);
+  });
+});
+
+describe('add_organization_member', () => {
+  const writer = { cognitoUserId: 'cognito-1', canWrite: true };
+  const person = { organization_id: 'org-a', user_id: 'u-1', cognito_user_id: 'c-1', full_name: 'Stefan', email: 'stefan@x.com', favorite_color: 'green', is_active: true };
+  const db = ({ superadmin = true, org = { id: 'org-new', name: 'Capiz' }, members = [] } = {}) => (sql) =>
+    sql.includes('COUNT(*)') ? [{ n: superadmin ? 2 : 1 }]
+    : sql.includes('FROM organizations') ? (org ? [org] : [])
+    : sql.includes('FROM organization_members WHERE lower(email)') ? members : [];
+  const call = (client, args = {}) => client.callTool({ name: 'add_organization_member', arguments: { organization_id: 'org-new', email: 'Stefan@x.com', role: 'admin', ...args } });
+  const inserts = () => queries.filter((q) => q.sql.includes('INSERT INTO organization_members'));
+
+  test('adds an existing person with their name and ids copied from another membership', async () => {
+    rows = db({ members: [person] });
+    const client = await connect(['org-a', 'org-b'], 'Stefan', writer);
+    const out = JSON.parse((await call(client)).content[0].text);
+    assert.strictEqual(out.added, true);
+    assert.deepStrictEqual(inserts()[0].params, ['org-new', 'u-1', 'c-1', 'admin', 'Stefan', 'stefan@x.com', 'green']);
+    assert.strictEqual(invocations.length, 0);
+  });
+
+  test('invites someone with no account', async () => {
+    rows = db();
+    const client = await connect(['org-a', 'org-b'], 'Stefan', writer);
+    const out = JSON.parse((await call(client, { email: 'new@x.com' })).content[0].text);
+    assert.deepStrictEqual([out.added, out.invited, out.activation_email_sent], [true, true, true]);
+    assert.strictEqual(inserts().length, 0);
+    assert.strictEqual(invocations[0].functionName, 'cwf-organization-lambda');
+    assert.deepStrictEqual(JSON.parse(invocations[0].event.body), { email: 'new@x.com', organizationId: 'org-new', organizationName: 'Capiz', role: 'admin' });
+  });
+
+  test('changes nothing for someone already a member', async () => {
+    rows = db({ members: [person, { ...person, organization_id: 'org-new' }] });
+    const client = await connect(['org-a', 'org-b'], 'Stefan', writer);
+    assert.strictEqual(JSON.parse((await call(client)).content[0].text).added, false);
+    assert.strictEqual(inserts().length, 0);
+  });
+
+  test('refused for a non-superadmin, a read-only connection and an unknown organization', async () => {
+    rows = db({ superadmin: false });
+    assert.strictEqual((await call(await connect(['org-a'], 'Stefan', writer))).isError, true);
+    rows = db();
+    assert.strictEqual((await call(await connect(['org-a'], 'Stefan', { cognitoUserId: 'cognito-1' }))).isError, true);
+    rows = db({ org: null });
+    assert.strictEqual((await call(await connect(['org-a'], 'Stefan', writer))).isError, true);
+    assert.strictEqual(inserts().length + invocations.length, 0);
+  });
+});
+
+describe('list_organization_members and set_organization_member', () => {
+  const writer = { cognitoUserId: 'cognito-1', canWrite: true };
+  const db = ({ superadmin = true, member, admins = 2 } = {}) => (sql) =>
+    sql.includes('COUNT(*) AS n FROM organization_members WHERE cognito_user_id') ? [{ n: superadmin ? 2 : 1 }]
+    : sql.includes("role = 'admin' AND is_active = true") ? [{ n: admins }]
+    : sql.includes('lower(email) = lower($2)') && sql.startsWith('\n            SELECT') ? []
+    : sql.includes('SELECT cognito_user_id') ? (member ? [member] : [])
+    : sql.includes('SELECT full_name, email') ? [{ full_name: 'Maria', email: 'm@x.com', role: 'viewer', is_active: false }] : [];
+  const set = (client, args = {}) => client.callTool({ name: 'set_organization_member', arguments: { organization_id: 'org-new', email: 'm@x.com', ...args } });
+  const updates = () => queries.filter((q) => q.sql.includes('UPDATE organization_members'));
+  const maria = { cognito_user_id: 'c-2', role: 'viewer', is_active: true };
+
+  test('lists members of any organization for a superadmin only', async () => {
+    rows = db();
+    const out = JSON.parse((await (await connect(['org-a'], 'S', writer)).callTool({ name: 'list_organization_members', arguments: { organization_id: 'org-new' } })).content[0].text);
+    assert.strictEqual(out.members[0].email, 'm@x.com');
+    rows = db({ superadmin: false });
+    assert.strictEqual((await (await connect(['org-a'], 'S', writer)).callTool({ name: 'list_organization_members', arguments: { organization_id: 'org-new' } })).isError, true);
+  });
+
+  test('lists organizations for a superadmin only, narrowed by name', async () => {
+    rows = (sql) => sql.includes('COUNT(*) AS n FROM organization_members WHERE cognito_user_id') ? [{ n: 2 }] : sql.includes('FROM organizations') ? [{ id: 'org-new', name: 'Capiz' }] : [];
+    const out = JSON.parse((await (await connect(['org-a'], 'S', writer)).callTool({ name: 'list_organizations', arguments: { name: 'Cap' } })).content[0].text);
+    assert.deepStrictEqual(out.organizations, [{ id: 'org-new', name: 'Capiz' }]);
+    assert.deepStrictEqual(queries.at(-1).params, ['Cap']);
+    rows = db({ superadmin: false });
+    assert.strictEqual((await (await connect(['org-a'], 'S', writer)).callTool({ name: 'list_organizations', arguments: {} })).isError, true);
+  });
+
+  test('changes the role and reactivates', async () => {
+    rows = db({ member: { ...maria, is_active: false } });
+    const out = JSON.parse((await set(await connect(['org-a'], 'S', writer), { role: 'contributor', is_active: true })).content[0].text);
+    assert.deepStrictEqual([out.role, out.is_active, out.changed], ['contributor', true, true]);
+    assert.deepStrictEqual(updates()[0].params, ['org-new', 'm@x.com', 'contributor', true]);
+  });
+
+  test('refuses deactivating yourself, the last admin, an unknown person and a read-only connection', async () => {
+    const client = await connect(['org-a'], 'S', writer);
+    rows = db({ member: { ...maria, cognito_user_id: 'cognito-1' } });
+    assert.strictEqual((await set(client, { is_active: false })).isError, true);
+    rows = db({ member: { ...maria, role: 'admin' }, admins: 1 });
+    assert.strictEqual((await set(client, { role: 'viewer' })).isError, true);
+    rows = db({ member: undefined });
+    assert.strictEqual((await set(client, { role: 'viewer' })).isError, true);
+    rows = db({ member: maria });
+    assert.strictEqual((await set(await connect(['org-a'], 'S', { cognitoUserId: 'cognito-1' }), { role: 'admin' })).isError, true);
+    assert.strictEqual(updates().length, 0);
   });
 });
 

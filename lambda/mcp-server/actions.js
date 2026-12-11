@@ -110,6 +110,12 @@ export async function createOrganization({ cognitoUserId, name }) {
   return (await invokeApp('cwf-actions-lambda', '/api/positive-sum/organizations', { name, seed_member: false }, { cognitoUserId })).data;
 }
 
+// Invites someone with no account by email: the organization service creates their account
+// and membership and sends the activation email.
+export async function inviteUser({ cognitoUserId, orgId, email, organizationName, role }) {
+  return invokeApp('cwf-organization-lambda', '/api/invite-user', { email, organizationId: orgId, organizationName, role }, { cognitoUserId, orgId });
+}
+
 // The purchases given become the record's line purchases, in the record's org (orgId):
 // those with an id are updated, those without are added, and its others are
 // removed. The service decides who may edit the record.

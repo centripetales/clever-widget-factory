@@ -8,7 +8,7 @@ import {
   changeStock, createAsset, updateAsset, deletePart,
   createExperience, updateExperience, deleteExperience,
   createModel, linkModel, createMetric, createEntityMetric, deleteObservation, deleteMetric, updateMetric, createFinancialRecord, updateFinancialRecord, deleteFinancialRecord,
-  findSimilarOrganizations, createOrganization, saveFinancialRecordPurchases, getTransactionAction, createTransactionAction,
+  findSimilarOrganizations, createOrganization, inviteUser, saveFinancialRecordPurchases, getTransactionAction, createTransactionAction,
   createPolicy, updatePolicy, setActionPolicies,
 } from './actions.js';
 import { simulate, summarize, expectedPath, expectedOn, compareReadings } from './expectations.js';
@@ -2704,13 +2704,13 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           // The app's rule: both quantities set and current below minimum.
           const parts = await withDbClient(async (client) => (await client.query(
             `SELECT p.id::text AS asset_id, p.name, p.category, p.current_quantity, p.minimum_quantity, p.unit,
-                    p.cost_per_unit, p.supplier, p.storage_location
+                    p.cost_per_unit, p.supplier, p.storage_location, COUNT(*) OVER() AS total
              FROM parts p
              WHERE p.organization_id = ANY($1::uuid[])
                AND p.current_quantity IS NOT NULL AND p.minimum_quantity IS NOT NULL
                AND p.current_quantity < p.minimum_quantity
                AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%')
-             ORDER BY p.current_quantity / NULLIF(p.minimum_quantity, 0) NULLS FIRST, p.name
+             ORDER BY p.current_quantity / NULLIF(p.minimum_quantity, 0) NULLS FIRST, p.name, p.id
              LIMIT $3 OFFSET $4`,
             [accessibleOrgIds, query || null, limit || 100, ((page || 1) - 1) * (limit || 100)]
           )).rows);
@@ -3152,6 +3152,189 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       } catch (err) {
         console.log('create_organization failed:', err.message);
         return { content: [{ type: 'text', text: `Could not add the organization: ${err.message}` }], isError: true };
+      }
+    }
+  );
+
+  server.registerTool(
+    'add_organization_member',
+    {
+      title: 'Add a person to an organization',
+      description:
+        'Superadmin only (an admin of more than one organization). Add a person, by email, to any ' +
+        'organization so they can see and change its data. Someone who already has an account joins at once, ' +
+        'keeping their name and color. Someone new gets an account and an activation email. Nothing changes for ' +
+        'a person who is already a member. Find the organization\'s id with create_organization (similar names). ' +
+        'Read the person, organization and role back to the person asking and only call this once they say yes.',
+      inputSchema: {
+        organization_id: z.string().describe('The organization\'s id'),
+        email: z.string().email().describe('The person\'s email'),
+        role: z.enum(['admin', 'leadership', 'contributor', 'viewer']).describe('Their role in that organization'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async ({ organization_id, email, role }) => {
+      console.log('add_organization_member called with:', JSON.stringify({ organization_id, role }));
+      if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
+      if (!canWrite) return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow adding members.');
+      try {
+        if (!await isSuperadmin(cognitoUserId)) return refuse('Only a superadmin (an admin of more than one organization) can add members to an organization.');
+        const result = await withDbClient(async (client) => {
+          const org = (await client.query(`SELECT id, name FROM organizations WHERE id::text = $1`, [organization_id])).rows[0];
+          if (!org) return { error: `${organization_id} is not an organization.` };
+          const rows = (await client.query(
+            `SELECT organization_id::text AS organization_id, user_id, cognito_user_id, full_name, email, favorite_color, is_active
+             FROM organization_members WHERE lower(email) = lower($1) ORDER BY created_at ASC`,
+            [email]
+          )).rows;
+          const here = rows.find((r) => r.organization_id === org.id);
+          if (here) return { org, added: false, note: here.is_active ? 'Already a member; nothing changed.' : 'Already a member but deactivated; nothing changed.' };
+          const person = rows.find((r) => r.is_active) || rows[0];
+          if (!person) return { org, invite: true };
+          await client.query(
+            `INSERT INTO organization_members
+               (organization_id, user_id, cognito_user_id, role, super_admin, is_active, full_name, email, favorite_color, created_at)
+             VALUES ($1, $2, $3, $4, false, true, $5, $6, $7, NOW())
+             ON CONFLICT (cognito_user_id, organization_id) DO NOTHING`,
+            [org.id, person.user_id, person.cognito_user_id, role, person.full_name, person.email, person.favorite_color]
+          );
+          return { org, added: true };
+        });
+        if (result.error) return refuse(result.error);
+        let out = { organization: result.org.name, role };
+        if (result.invite) {
+          const invited = await inviteUser({ cognitoUserId, orgId: result.org.id, email, organizationName: result.org.name, role });
+          out = { ...out, added: true, invited: true, activation_email_sent: invited.emailSent };
+        } else {
+          out = { ...out, added: result.added, ...(result.note && { note: result.note }) };
+        }
+        console.log('add_organization_member:', JSON.stringify({ organization_id, added: out.added }));
+        return { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] };
+      } catch (err) {
+        console.log('add_organization_member failed:', err.message);
+        return refuse(`Could not add the member: ${err.message}`);
+      }
+    }
+  );
+
+  // Superadmin gate shared by the member tools; returns a refusal or null.
+  const memberToolRefusal = async (what) => {
+    if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
+    if (what && !canWrite) return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow changing members.');
+    if (!await isSuperadmin(cognitoUserId)) return refuse('Only a superadmin (an admin of more than one organization) can manage organization members.');
+    return null;
+  };
+
+  server.registerTool(
+    'list_organizations',
+    {
+      title: 'List organizations',
+      description:
+        'Superadmin only. Every active organization in CWF with its id, to find the organization_id for ' +
+        'list_organization_members, add_organization_member or set_organization_member. Give name to narrow it.',
+      inputSchema: {
+        name: z.string().optional().describe('Only organizations whose name contains this'),
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    },
+    async ({ name }) => {
+      try {
+        const refused = await memberToolRefusal(false);
+        if (refused) return refused;
+        const organizations = await withDbClient(async (client) => (await client.query(
+          `SELECT id, name FROM organizations WHERE is_active IS NOT FALSE AND ($1::text IS NULL OR name ILIKE '%' || $1 || '%') ORDER BY name`,
+          [name ?? null]
+        )).rows);
+        return { content: [{ type: 'text', text: JSON.stringify({ organizations }, null, 2) }] };
+      } catch (err) {
+        console.log('list_organizations failed:', err.message);
+        return refuse(`Could not list the organizations: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
+    'list_organization_members',
+    {
+      title: 'List an organization\'s members',
+      description:
+        'Superadmin only. The people in any organization, with their email, role and whether they are active ' +
+        '(deactivated people are included). Use it before add_organization_member or set_organization_member.',
+      inputSchema: {
+        organization_id: z.string().describe('The organization\'s id'),
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    },
+    async ({ organization_id }) => {
+      try {
+        const refused = await memberToolRefusal(false);
+        if (refused) return refused;
+        const members = await withDbClient(async (client) => (await client.query(
+          `SELECT full_name, email, role, is_active FROM organization_members
+           WHERE organization_id::text = $1 ORDER BY is_active DESC, full_name`,
+          [organization_id]
+        )).rows);
+        return { content: [{ type: 'text', text: JSON.stringify({ organization_id, members }, null, 2) }] };
+      } catch (err) {
+        console.log('list_organization_members failed:', err.message);
+        return refuse(`Could not list the members: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
+    'set_organization_member',
+    {
+      title: 'Change or deactivate an organization member',
+      description:
+        'Superadmin only. Change a member\'s role in an organization, deactivate them (they lose access ' +
+        'but their history stays) or reactivate them. Only what is given changes. Refuses to deactivate or demote ' +
+        'the last active admin, and to deactivate yourself. Find the person with list_organization_members. ' +
+        'Read the change back to the person asking and only call this once they say yes.',
+      inputSchema: {
+        organization_id: z.string().describe('The organization\'s id'),
+        email: z.string().email().describe('The member\'s email'),
+        role: z.enum(['admin', 'leadership', 'contributor', 'viewer']).optional().describe('Their new role'),
+        is_active: z.boolean().optional().describe('false deactivates, true reactivates'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    },
+    async ({ organization_id, email, role, is_active }) => {
+      console.log('set_organization_member called with:', JSON.stringify({ organization_id, role, is_active }));
+      try {
+        const refused = await memberToolRefusal(true);
+        if (refused) return refused;
+        if (role === undefined && is_active === undefined) return refuse('Give a role or is_active to change.');
+        const result = await withDbClient(async (client) => {
+          const member = (await client.query(
+            `SELECT cognito_user_id::text AS cognito_user_id, role, is_active FROM organization_members
+             WHERE organization_id::text = $1 AND lower(email) = lower($2)`,
+            [organization_id, email]
+          )).rows[0];
+          if (!member) return { error: 'No member with that email in this organization. Add them with add_organization_member.' };
+          const newRole = role ?? member.role;
+          const newActive = is_active ?? member.is_active;
+          if (newRole === member.role && newActive === member.is_active) return { member, changed: false };
+          if (!newActive && member.cognito_user_id === cognitoUserId) return { error: 'You cannot deactivate yourself.' };
+          if (member.is_active && member.role === 'admin' && (!newActive || newRole !== 'admin')) {
+            const admins = Number((await client.query(
+              `SELECT COUNT(*) AS n FROM organization_members WHERE organization_id::text = $1 AND role = 'admin' AND is_active = true`,
+              [organization_id]
+            )).rows[0].n);
+            if (admins <= 1) return { error: 'That is the last active admin of this organization; make someone else admin first.' };
+          }
+          await client.query(
+            `UPDATE organization_members SET role = $3, is_active = $4 WHERE organization_id::text = $1 AND lower(email) = lower($2)`,
+            [organization_id, email, newRole, newActive]
+          );
+          return { member: { role: newRole, is_active: newActive }, changed: true };
+        });
+        if (result.error) return refuse(result.error);
+        console.log('set_organization_member:', JSON.stringify({ organization_id, ...result }));
+        return { content: [{ type: 'text', text: JSON.stringify({ organization_id, email, role: result.member.role, is_active: result.member.is_active, changed: result.changed }, null, 2) }] };
+      } catch (err) {
+        console.log('set_organization_member failed:', err.message);
+        return refuse(`Could not change the member: ${err.message}`);
       }
     }
   );
