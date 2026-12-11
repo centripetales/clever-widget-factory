@@ -1308,7 +1308,8 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         'Search farm financial records: transaction date, amount in pesos, payment method, ' +
         'description and who recorded it. Records are mixed: direction "out" is money paid ' +
         'out (an expense), "in" is money received (income, or a reload of that payment ' +
-        'method). Each result has an observation_id for its description; pass it to ' +
+        'method). A Credit record is a sale not yet paid in cash and shows what is still owed; ' +
+        'records with payment_for are payments on such a sale, so leave them out when totalling sales. Each result has an observation_id for its description; pass it to ' +
         'get_observation_photos to see any receipt photos.\n\n' + TWO_MODES,
       inputSchema: SEARCH_INPUTS,
     },
@@ -1324,6 +1325,8 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       const columns = `
         fr.id, fr.transaction_date::text AS transaction_date, fr.amount, fr.payment_method,
         fr.vendor_organization_id::text AS vendor_organization_id, fr.action_id::text AS action_id,
+        fr.payment_for::text AS payment_for,
+        (SELECT -SUM(p.amount) FROM financial_records p WHERE p.payment_for = fr.id) AS amount_paid,
         (SELECT vo.name FROM organizations vo WHERE vo.id = fr.vendor_organization_id) AS vendor_name,
         d.id AS description_state_id, d.state_text AS description,
         (SELECT om.full_name FROM organization_members om
@@ -1385,6 +1388,12 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             direction: amount < 0 ? 'in' : 'out',
             amount_php: Math.abs(amount),
             payment_method: r.payment_method,
+            ...(r.payment_for && { payment_for: r.payment_for }),
+            ...(r.payment_method === 'Credit' && {
+              paid_php: Number(r.amount_paid || 0),
+              still_owed_php: Math.max(Math.round((Math.abs(amount) - Number(r.amount_paid || 0)) * 100) / 100, 0),
+              ...(Number(r.amount_paid || 0) > Math.abs(amount) && { overpaid_php: Math.round((Number(r.amount_paid) - Math.abs(amount)) * 100) / 100 }),
+            }),
             ...(r.action_id && { action_id: r.action_id }),
             ...(r.vendor_organization_id && { vendor: { organization_id: r.vendor_organization_id, name: r.vendor_name } }),
             description: r.description,
@@ -1410,12 +1419,13 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       inputSchema: {
         transaction_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('Date paid, YYYY-MM-DD in farm time (Asia/Manila)'),
         amount_php: z.number().refine((n) => n !== 0, 'Amount cannot be zero').describe('Amount in pesos: positive for money paid out, negative for money coming in (a sale or addition)'),
-        payment_method: z.enum(['Cash', 'SCash', 'GCash', 'Wise']).describe('How it was paid'),
+        payment_method: z.enum(['Cash', 'SCash', 'GCash', 'Wise', 'Credit']).describe('How it was paid. Credit means a sale the customer has not paid for yet (a negative amount)'),
+        payment_for: z.string().optional().describe('Only for a payment on a Credit sale: that sale\'s financial_record_id. The payment is its own record, a negative amount on the method received. More than is owed is accepted and shows as overpaid, so say so when reading it back'),
         description: z.string().min(1).describe('What it was for, e.g. "Rice bran for the azolla ponds"'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
-    async ({ transaction_date, amount_php, payment_method, description }) => {
+    async ({ transaction_date, amount_php, payment_method, description, payment_for }) => {
       console.log('create_financial_record called with:', JSON.stringify({ transaction_date, amount_php, payment_method }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (!canWrite) {
@@ -1428,7 +1438,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       try {
         const created = await createFinancialRecord({
           cognitoUserId,
-          record: { transaction_date, amount: amount_php, payment_method, description },
+          record: { transaction_date, amount: amount_php, payment_method, description, ...(payment_for && { payment_for }) },
         });
         console.log('create_financial_record: created', created.id);
         return {
@@ -1438,6 +1448,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             transaction_date,
             amount_php,
             payment_method,
+            ...(payment_for && { payment_for }),
             description: created.description,
           }, null, 2) }],
         };
@@ -1475,7 +1486,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         financial_record_id: z.string(),
         transaction_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Date paid, YYYY-MM-DD in farm time (Asia/Manila)'),
         amount_php: z.number().refine((n) => n !== 0, 'Amount cannot be zero').optional().describe('Amount in pesos: positive for money paid out, negative for money coming in (a sale or addition)'),
-        payment_method: z.enum(['Cash', 'SCash', 'GCash', 'Wise']).optional(),
+        payment_method: z.enum(['Cash', 'SCash', 'GCash', 'Wise', 'Credit']).optional(),
         description: z.string().min(1).optional().describe('What it was for'),
         vendor_organization_id: z.string().nullable().optional().describe('The organization it was paid to, e.g. the seller. Its id comes from create_organization, which lists organizations with similar names without creating one; null clears it'),
       },

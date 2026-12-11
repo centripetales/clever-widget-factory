@@ -29,7 +29,7 @@
             "name": "payment_method",
             "in": "query",
             "required": false,
-            "schema": { "type": "string", "enum": ["Cash", "SCash", "GCash", "Wise"] },
+            "schema": { "type": "string", "enum": ["Cash", "SCash", "GCash", "Wise", "Credit"] },
             "description": "Filter by payment method"
           },
           {

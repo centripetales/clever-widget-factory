@@ -67,6 +67,49 @@ async function recomputeCashBalances(dbClient, organizationId) {
   `, [organizationId]);
 }
 
+// Credit sales and their payments. A sale on credit is money in (negative) on
+// 'Credit'; each payment is money in on the method received, with payment_for
+// pointing to the sale. Amounts are compared in centavos.
+const cents = (n) => Math.round(Number(n) * 100);
+
+const AMOUNT_PAID =
+  ' (SELECT -SUM(p.amount) FROM financial_records p WHERE p.payment_for = fr.id) AS amount_paid';
+
+async function paidOn(db, saleId, exceptId = null) {
+  const result = await db.query(
+    'SELECT COALESCE(-SUM(amount), 0) AS paid FROM financial_records WHERE payment_for = $1 AND id IS DISTINCT FROM $2',
+    [saleId, exceptId]
+  );
+  return cents(result.rows[0].paid);
+}
+
+/**
+ * Why a record cannot be saved this way, or null. Paying more than is owed is
+ * allowed: it is shown as overpaid, to be looked into. Locks the sale until the
+ * transaction ends, so it cannot leave Credit while a payment is being saved.
+ */
+async function creditProblem(db, organizationId, { id = null, amount, payment_method, payment_for }) {
+  if (payment_method === 'Credit' && !(Number(amount) < 0)) {
+    return 'A Credit record is a sale not yet paid for, so its amount must be negative (money in)';
+  }
+  if (payment_for) {
+    if (payment_method === 'Credit') return 'A payment cannot be on Credit';
+    if (!(Number(amount) < 0)) return 'A payment is money in, so its amount must be negative';
+    if (!UUID.test(payment_for)) return 'payment_for is not a financial record';
+    const sale = (await db.query(
+      'SELECT amount, payment_method FROM financial_records WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+      [payment_for, organizationId]
+    )).rows[0];
+    if (!sale) return 'payment_for is not a financial record';
+    if (sale.payment_method !== 'Credit') return 'Payments can only be recorded against a Credit sale';
+  } else if (id) {
+    await db.query('SELECT 1 FROM financial_records WHERE id = $1 FOR UPDATE', [id]);
+    const paid = await paidOn(db, id);
+    if (paid > 0 && payment_method !== 'Credit') return 'This sale has payments, so it must stay on Credit';
+  }
+  return null;
+}
+
 exports.handler = async (event) => {
   // The automatic reading, asked for by rsp-worker when an expense with photos is saved (not an HTTP call)
   if (event.internal === 'analyze_expense_photos' && !event.httpMethod) {
@@ -176,7 +219,7 @@ async function createRecord(event, authContext) {
     return error('Invalid JSON in request body', 400);
   }
 
-  const { transaction_date, description, amount, payment_method, photos } = body;
+  const { transaction_date, description, amount, payment_method, photos, payment_for = null } = body;
 
   // Validate required fields
   const missingFields = [];
@@ -190,9 +233,9 @@ async function createRecord(event, authContext) {
   }
 
   // Validate payment_method enum
-  const validPaymentMethods = ['Cash', 'SCash', 'GCash', 'Wise'];
+  const validPaymentMethods = ['Cash', 'SCash', 'GCash', 'Wise', 'Credit'];
   if (!validPaymentMethods.includes(payment_method)) {
-    return error("payment_method must be one of: Cash, SCash, GCash, Wise", 400);
+    return error("payment_method must be one of: Cash, SCash, GCash, Wise, Credit", 400);
   }
 
   // Use a database transaction for atomicity
@@ -200,13 +243,19 @@ async function createRecord(event, authContext) {
   try {
     await client.query('BEGIN');
 
+    const problem = await creditProblem(client, organizationId, { amount, payment_method, payment_for });
+    if (problem) {
+      await client.query('ROLLBACK');
+      return error(problem, 400);
+    }
+
     // 1. INSERT financial_records (no description/photos columns)
     const recordResult = await client.query(
       `INSERT INTO financial_records
-       (organization_id, created_by, transaction_date, amount, payment_method, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
+       (organization_id, created_by, transaction_date, amount, payment_method, payment_for, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
        RETURNING *`,
-      [organizationId, cognitoUserId, transaction_date, amount, payment_method]
+      [organizationId, cognitoUserId, transaction_date, amount, payment_method, payment_for]
     );
     const createdRecord = recordResult.rows[0];
 
@@ -384,7 +433,8 @@ async function listRecords(queryParams, authContext) {
 
   const recordsQuery = pool.query(
     'SELECT fr.*, s.state_text AS description, s.id AS state_id,' +
-    ' COALESCE(om.full_name, \'Unknown\') AS created_by_name' +
+    ' COALESCE(om.full_name, \'Unknown\') AS created_by_name,' +
+    AMOUNT_PAID +
     ' FROM financial_records fr' +
     DESCRIPTION_STATE_JOIN +
     ' LEFT JOIN organization_members om' +
@@ -411,15 +461,27 @@ async function listRecords(queryParams, authContext) {
     [organizationId]
   );
 
-  const [recordsResult, countResult, balanceResult] = await Promise.all([
+  // What customers still owe: sales on Credit less the payments made for them (org-wide)
+  const owedQuery = pool.query(
+    'SELECT COALESCE(SUM(GREATEST(-fr.amount - COALESCE(' +
+    '   (SELECT -SUM(p.amount) FROM financial_records p WHERE p.payment_for = fr.id), 0), 0)), 0) AS credit_owed' +
+    ' FROM financial_records fr' +
+    ' WHERE fr.organization_id = $1' +
+    '   AND fr.payment_method = \'Credit\'',
+    [organizationId]
+  );
+
+  const [recordsResult, countResult, balanceResult, owedResult] = await Promise.all([
     recordsQuery,
     countQuery,
-    balanceQuery
+    balanceQuery,
+    owedQuery
   ]);
 
   return success({
     records: recordsResult.rows,
     running_balance: parseFloat(balanceResult.rows[0].running_balance),
+    credit_owed: parseFloat(owedResult.rows[0].credit_owed),
     total_count: countResult.rows[0].total_count
   });
 }
@@ -430,7 +492,8 @@ async function getRecord(id, authContext) {
   // Fetch record scoped to organization, with creator name + description from states
   const recordResult = await pool.query(
     'SELECT fr.*, s.state_text AS description, s.id AS state_id,' +
-    ' COALESCE(om.full_name, \'Unknown\') AS created_by_name' +
+    ' COALESCE(om.full_name, \'Unknown\') AS created_by_name,' +
+    AMOUNT_PAID +
     ' FROM financial_records fr' +
     DESCRIPTION_STATE_JOIN +
     ' LEFT JOIN organization_members om' +
@@ -532,7 +595,26 @@ async function getRecord(id, authContext) {
   const isFuel = fuelFill || perspectivesResult.rows.some((row) => row.content?.vehicle || row.content?.policy_ids?.length > 0);
   const machines = isFuel ? (await vehiclesOf(organizationId)).map(machineInfo) : [];
 
-  return success({ ...record, photos: photosResult.rows, edits: editsResult.rows, purchases: purchasesResult.rows, notes: notesResult.rows, policies: policiesResult.rows, perspectives: perspectivesResult.rows, fuel_fill: fuelFill, machines, vendor: vendorResult.rows[0] || null });
+  // A sale's payments, oldest first, or the sale a payment is for
+  const related = record.payment_method === 'Credit' || record.payment_for
+    ? (await pool.query(
+        'SELECT fr.id, fr.transaction_date, fr.amount, fr.payment_method, s.state_text AS description,' +
+        ' COALESCE(om.full_name, \'Unknown\') AS created_by_name,' +
+        AMOUNT_PAID +
+        ' FROM financial_records fr' +
+        DESCRIPTION_STATE_JOIN +
+        ' LEFT JOIN organization_members om' +
+        '   ON fr.created_by::text = om.cognito_user_id::text' +
+        '   AND om.organization_id = fr.organization_id' +
+        ' WHERE fr.organization_id = $2 AND ' + (record.payment_for ? 'fr.id = $1' : 'fr.payment_for = $1') +
+        ' ORDER BY fr.transaction_date, fr.created_at',
+        [record.payment_for || id, organizationId]
+      )).rows
+    : [];
+  const payments = record.payment_for ? [] : related;
+  const sale = record.payment_for ? related[0] || null : null;
+
+  return success({ ...record, payments, sale, photos: photosResult.rows, edits: editsResult.rows, purchases: purchasesResult.rows, notes: notesResult.rows, policies: policiesResult.rows, perspectives: perspectivesResult.rows, fuel_fill: fuelFill, machines, vendor: vendorResult.rows[0] || null });
 }
 
 async function updateRecord(event, id, authContext) {
@@ -574,9 +656,9 @@ async function updateRecord(event, id, authContext) {
 
   // Validate payment_method if provided
   if (body.payment_method !== undefined) {
-    const validPaymentMethods = ['Cash', 'SCash', 'GCash', 'Wise'];
+    const validPaymentMethods = ['Cash', 'SCash', 'GCash', 'Wise', 'Credit'];
     if (!validPaymentMethods.includes(body.payment_method)) {
-      return error('payment_method must be one of: Cash, SCash, GCash, Wise', 400);
+      return error('payment_method must be one of: Cash, SCash, GCash, Wise, Credit', 400);
     }
   }
 
@@ -651,6 +733,19 @@ async function updateRecord(event, id, authContext) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+
+    if (changes.some(c => c.field === 'amount' || c.field === 'payment_method')) {
+      const problem = await creditProblem(client, organizationId, {
+        id,
+        amount: body.amount ?? existing.amount,
+        payment_method: body.payment_method ?? existing.payment_method,
+        payment_for: existing.payment_for
+      });
+      if (problem) {
+        await client.query('ROLLBACK');
+        return error(problem, 400);
+      }
+    }
 
     // Update financial_records fields if any changed
     if (changes.length > 0) {
@@ -1628,6 +1723,10 @@ async function deleteRecord(id, authContext) {
     [id]
   );
   const stateId = stateLinkResult.rows.length > 0 ? stateLinkResult.rows[0].state_id : null;
+
+  if (await paidOn(pool, id) > 0) {
+    return error('This sale has payments recorded on it. Delete those first.', 409);
+  }
 
   // Delete record (CASCADE handles financial_record_edits cleanup)
   await pool.query(

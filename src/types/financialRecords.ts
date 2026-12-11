@@ -64,6 +64,16 @@ export interface FinancialRecordPurchase {
   part_name: string | null;
 }
 
+export interface RelatedRecord {
+  id: string;
+  transaction_date: string;
+  amount: number | string;
+  payment_method: string;
+  description: string | null;
+  created_by_name: string;
+  amount_paid: number | string | null;
+}
+
 export interface FinancialRecord {
   id: string;
   organization_id: string;
@@ -71,7 +81,7 @@ export interface FinancialRecord {
   created_by_name?: string;
   transaction_date: string;
   amount: number;
-  payment_method: 'Cash' | 'SCash' | 'GCash' | 'Wise';
+  payment_method: 'Cash' | 'SCash' | 'GCash' | 'Wise' | 'Credit';
   description?: string;
   photos?: ObservationPhoto[];
   purchases?: FinancialRecordPurchase[];
@@ -84,6 +94,12 @@ export interface FinancialRecord {
   state_id?: string;
   action_id?: string | null;
   balance_after?: number | null;
+  /** The Credit sale this record pays for */
+  payment_for?: string | null;
+  /** What has been paid on a Credit sale (null when nothing yet) */
+  amount_paid?: number | string | null;
+  payments?: RelatedRecord[];
+  sale?: RelatedRecord | null;
   created_at: string;
   updated_at: string;
 }
@@ -100,7 +116,7 @@ export interface FinancialRecordEdit {
 }
 
 export interface FinancialRecordFilters {
-  payment_method?: 'Cash' | 'SCash' | 'GCash' | 'Wise';
+  payment_method?: 'Cash' | 'SCash' | 'GCash' | 'Wise' | 'Credit';
   start_date?: string;
   end_date?: string;
   created_by?: string;
@@ -111,5 +127,6 @@ export interface FinancialRecordFilters {
 export interface FinancialRecordListResponse {
   records: FinancialRecord[];
   running_balance: number;
+  credit_owed?: number;
   total_count: number;
 }

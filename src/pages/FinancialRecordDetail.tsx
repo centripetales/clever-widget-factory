@@ -27,6 +27,7 @@ import {
 import { ArrowLeft, Loader2, Pencil, Trash2, X, Save, ScanText } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { financialRecordsService, type ExtractedReading } from '@/services/financialRecordsService';
+import { creditStatus, peso } from '@/lib/credit';
 import { financialRecordKeys } from '@/hooks/useFinancialRecords';
 import { useAuth } from '@/hooks/useCognitoAuth';
 import {
@@ -76,7 +77,7 @@ export default function FinancialRecordDetail() {
   // Edit form state
   const [editAmount, setEditAmount] = useState('');
   const [editDescription, setEditDescription] = useState('');
-  const [editPaymentMethod, setEditPaymentMethod] = useState<'Cash' | 'SCash' | 'GCash' | 'Wise'>('Cash');
+  const [editPaymentMethod, setEditPaymentMethod] = useState<'Cash' | 'SCash' | 'GCash' | 'Wise' | 'Credit'>('Cash');
   const [editTransactionDate, setEditTransactionDate] = useState('');
   const [editPhotos, setEditPhotos] = useState<PhotoItem[]>([]);
 
@@ -161,7 +162,7 @@ export default function FinancialRecordDetail() {
         data: {
           transaction_date: editTransactionDate,
           description: editDescription.trim(),
-          amount: parsedAmount,
+          amount: editPaymentMethod === 'Credit' || record.payment_for ? -Math.abs(parsedAmount) : parsedAmount,
           payment_method: editPaymentMethod,
           photos: uploadedPhotos.length > 0 ? uploadedPhotos.map((p, i) => ({
             photo_url: p.photo_url,
@@ -279,7 +280,9 @@ export default function FinancialRecordDetail() {
       console.error('Failed to delete financial record:', err);
       toast({
         title: 'Error',
-        description: 'Failed to delete transaction. Please try again.',
+        description: record?.payments?.length
+          ? 'This sale has payments recorded on it. Delete those first.'
+          : 'Failed to delete transaction. Please try again.',
         variant: 'destructive',
       });
     }
@@ -449,6 +452,46 @@ export default function FinancialRecordDetail() {
         </CardContent>
       </Card>
 
+      {/* Credit sale: what is owed and the payments made */}
+      {record.payment_method === 'Credit' && (
+        <Card className="mt-4">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0">
+            <CardTitle className={creditStatus(record).overpaid > 0 ? 'text-red-600' : undefined}>
+              {creditStatus(record).label}
+              {creditStatus(record).overpaid > 0 && ` by ${peso(creditStatus(record).overpaid)}`}
+              {creditStatus(record).owed > 0 && `: ${peso(creditStatus(record).owed)} owed`}
+            </CardTitle>
+            {creditStatus(record).owed > 0 && (
+              <Button size="sm" onClick={() => navigate(`/financial-records/new?paymentFor=${record.id}`)}>
+                Record payment
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {record.payments?.length ? record.payments.map((payment) => (
+              <button
+                key={payment.id}
+                className="flex w-full justify-between gap-2 text-sm text-left hover:underline"
+                onClick={() => navigate(`/financial-records/${payment.id}`)}
+              >
+                <span>
+                  {new Date(payment.transaction_date).toLocaleDateString()} · {payment.payment_method} · {payment.created_by_name}
+                </span>
+                <span className="font-medium">{peso(Math.abs(Number(payment.amount)))}</span>
+              </button>
+            )) : (
+              <p className="text-sm text-muted-foreground">No payments yet</p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {record.sale && (
+        <Button variant="link" className="mt-2 px-0" onClick={() => navigate(`/financial-records/${record.sale!.id}`)}>
+          Payment for: {record.sale.description} ({peso(Math.abs(Number(record.sale.amount)))})
+        </Button>
+      )}
+
       {/* Transaction Details */}
       <Card className="mt-4">
         <CardHeader>
@@ -484,7 +527,7 @@ export default function FinancialRecordDetail() {
                 <Label htmlFor="edit-payment-method">Payment Method</Label>
                 <Select
                   value={editPaymentMethod}
-                  onValueChange={(val) => setEditPaymentMethod(val as 'Cash' | 'SCash' | 'GCash' | 'Wise')}
+                  onValueChange={(val) => setEditPaymentMethod(val as 'Cash' | 'SCash' | 'GCash' | 'Wise' | 'Credit')}
                   disabled={isSaving}
                 >
                   <SelectTrigger id="edit-payment-method">
@@ -495,6 +538,7 @@ export default function FinancialRecordDetail() {
                     <SelectItem value="SCash">SCash</SelectItem>
                     <SelectItem value="GCash">GCash</SelectItem>
                     <SelectItem value="Wise">Wise</SelectItem>
+                    {!record.payment_for && <SelectItem value="Credit">Credit (not yet paid)</SelectItem>}
                   </SelectContent>
                 </Select>
               </div>

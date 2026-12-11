@@ -27,7 +27,9 @@ const TIME_FRAMES = [
   { value: 'all', label: 'All Time' },
 ] as const;
 
-const PAYMENT_METHODS = ['Cash', 'SCash', 'GCash', 'Wise'] as const;
+import { creditStatus } from '@/lib/credit';
+
+const PAYMENT_METHODS = ['Cash', 'SCash', 'GCash', 'Wise', 'Credit'] as const;
 
 const METHOD_COLORS: Record<string, string> = {
   Cash: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
@@ -132,7 +134,9 @@ export default function Finances() {
       const q = descSearch.toLowerCase();
       records = records.filter(r => (r.description || '').toLowerCase().includes(q));
     }
-    if (methodFilter !== 'All') records = records.filter(r => r.payment_method === methodFilter);
+    if (methodFilter === 'Unpaid') records = records.filter(r => r.payment_method === 'Credit' && creditStatus(r).owed > 0);
+    else if (methodFilter === 'Overpaid') records = records.filter(r => r.payment_method === 'Credit' && creditStatus(r).overpaid > 0);
+    else if (methodFilter !== 'All') records = records.filter(r => r.payment_method === methodFilter);
     if (creatorFilter !== 'All') records = records.filter(r => (r.created_by_name || 'Unknown') === creatorFilter);
     if (isFilterActive && maxwellRecordIds.length > 0) records = records.filter(r => maxwellRecordIdSet.has(r.id));
 
@@ -391,6 +395,11 @@ export default function Finances() {
               ₱{(financialData?.running_balance ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
           )}
+          {!!financialData?.credit_owed && (
+            <span className="text-sm text-muted-foreground">
+              · Owed to us ₱{financialData.credit_owed.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          )}
         </div>
         {updatedTime && <span className="text-xs text-muted-foreground">Updated {updatedTime}</span>}
       </div>
@@ -410,6 +419,8 @@ export default function Finances() {
           <SelectContent>
             <SelectItem value="All">All Methods</SelectItem>
             {PAYMENT_METHODS.map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+            <SelectItem value="Unpaid">Unpaid credit</SelectItem>
+            <SelectItem value="Overpaid">Overpaid credit</SelectItem>
           </SelectContent>
         </Select>
         <Select value={creatorFilter} onValueChange={setCreatorFilter}>
@@ -518,6 +529,11 @@ export default function Finances() {
                         <span className="text-[10px] text-muted-foreground">
                           {record.payment_method}
                         </span>
+                        {record.payment_method === 'Credit' && (
+                          <span className={cn("block text-[10px] font-medium", creditStatus(record).overpaid > 0 ? 'text-red-600' : creditStatus(record).owed > 0 ? 'text-amber-600' : 'text-green-600')}>
+                            {creditStatus(record).label}
+                          </span>
+                        )}
                       </TableCell>
                       <TableCell className="text-xs py-2 text-muted-foreground">
                         {record.created_by_name || 'Unknown'}
