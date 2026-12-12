@@ -844,21 +844,20 @@ exports.handler = async (event) => {
       };
     }
     
-    // DELETE /parts/{id} - Delete part
-    if (httpMethod === 'DELETE' && path.match(/\/parts\/[^/]+$/)) {
-      const partId = path.split('/').pop();
-      
-      // Delete dependent records first to avoid FK constraint violations
-      await queryJSON(`DELETE FROM parts_history WHERE part_id::text = '${escapeLiteral(partId)}'`);
-      await queryJSON(`DELETE FROM parts_orders WHERE part_id::text = '${escapeLiteral(partId)}'`);
-      
-      const sql = `
-        DELETE FROM parts 
-        WHERE id::text = '${escapeLiteral(partId)}'
-        RETURNING *;
-      `;
-      
-      const result = await queryJSON(sql);
+    // POST /parts/{id}/restore - Bring a removed part back into use
+    if (httpMethod === 'POST' && path.match(/\/parts\/[^/]+\/restore$/)) {
+      const partId = path.split('/')[path.split('/').length - 2];
+      const params = [partId];
+      let orgSql = '';
+      if (!hasDataReadAll && organizationId) {
+        params.push(organizationId);
+        orgSql = ' AND organization_id::text = $2';
+      }
+      const result = await queryJSON(
+        `UPDATE parts SET removed_at = NULL, updated_at = NOW()
+         WHERE id::text = $1 AND removed_at IS NOT NULL${orgSql} RETURNING *`,
+        params
+      );
       if (!result || result.length === 0 || !result[0]) {
         return {
           statusCode: 404,
@@ -866,7 +865,74 @@ exports.handler = async (event) => {
           body: JSON.stringify({ error: 'Part not found' })
         };
       }
-      
+      try {
+        await broadcastInvalidation({
+          entityType: 'part',
+          entityId: partId,
+          mutationType: 'updated',
+          organizationId,
+          excludeConnectionId: event.headers?.['x-connection-id'] || event.headers?.['X-Connection-Id'] || null
+        });
+      } catch (err) {
+        console.error('[CORE] Broadcast failed:', err.message);
+      }
+      return {
+        statusCode: 200,
+        headers,
+        body: JSON.stringify({ data: result[0] })
+      };
+    }
+
+    // DELETE /parts/{id} - A part with history is removed (removed_at); one without is erased
+    if (httpMethod === 'DELETE' && path.match(/\/parts\/[^/]+$/)) {
+      const partId = path.split('/').pop();
+
+      const hasHistory = await queryJSON(
+        `SELECT (
+            EXISTS (SELECT 1 FROM parts_history WHERE part_id::text = $1 AND change_type NOT IN ('create', 'created'))
+            OR EXISTS (SELECT 1 FROM parts_orders WHERE part_id::text = $1)
+            OR EXISTS (SELECT 1 FROM financial_record_purchases WHERE part_id::text = $1)
+          ) AS has_history
+         FROM parts WHERE id::text = $1`,
+        [partId]
+      );
+      if (!hasHistory || hasHistory.length === 0) {
+        return {
+          statusCode: 404,
+          headers,
+          body: JSON.stringify({ error: 'Part not found' })
+        };
+      }
+
+      let data;
+      if (hasHistory[0].has_history) {
+        const removed = await queryJSON(
+          `UPDATE parts SET removed_at = COALESCE(removed_at, NOW()), updated_at = NOW()
+           WHERE id::text = $1 RETURNING id`,
+          [partId]
+        );
+        if (!removed || removed.length === 0) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ error: 'Part not found' })
+          };
+        }
+        data = { id: partId, removed: true };
+      } else {
+        // No history beyond creation: erase it, with its creation row
+        await queryJSON(`DELETE FROM parts_history WHERE part_id::text = $1`, [partId]);
+        const result = await queryJSON(`DELETE FROM parts WHERE id::text = $1 RETURNING id`, [partId]);
+        if (!result || result.length === 0 || !result[0]) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ error: 'Part not found' })
+          };
+        }
+        data = { id: partId, deleted: true };
+      }
+
       // Broadcast cache invalidation to WebSocket clients
       try {
         await broadcastInvalidation({
@@ -879,11 +945,11 @@ exports.handler = async (event) => {
       } catch (err) {
         console.error('[CORE] Broadcast failed:', err.message);
       }
-      
+
       return {
         statusCode: 200,
         headers,
-        body: JSON.stringify({ data: result[0] })
+        body: JSON.stringify({ data })
       };
     }
     
@@ -1045,7 +1111,7 @@ exports.handler = async (event) => {
             ORDER BY sort_time DESC
             LIMIT 1
           ) part_gps ON true
-        WHERE parts.sellable = true
+        WHERE parts.sellable = true AND parts.removed_at IS NULL
         ORDER BY parts.name 
         LIMIT ${limit} OFFSET ${offset}
       ) t;`;
@@ -1062,6 +1128,9 @@ exports.handler = async (event) => {
     if (httpMethod === 'GET' && path.match(/\/parts\/[a-f0-9-]+$/)) {
       const partId = path.split('/').pop();
       let whereClause = `WHERE parts.id::text = '${escapeLiteral(partId)}'`;
+      if (event.queryStringParameters?.include_removed !== 'true') {
+        whereClause += ' AND parts.removed_at IS NULL';
+      }
       if (!hasDataReadAll && organizationId) {
         whereClause += ` AND parts.organization_id::text = '${escapeLiteral(organizationId)}'`;
       }
@@ -1098,7 +1167,7 @@ exports.handler = async (event) => {
     
     // GET /parts - List parts
     if (path.endsWith('/parts') && httpMethod === 'GET') {
-      const { limit = 50, offset = 0, view_shared } = event.queryStringParameters || {};
+      const { limit = 50, offset = 0, view_shared, include_removed } = event.queryStringParameters || {};
       
       // Build WHERE clause for organization filtering
       let whereClause = '';
@@ -1125,12 +1194,16 @@ exports.handler = async (event) => {
         }
       }
       
+      if (include_removed !== 'true') {
+        whereClause = whereClause ? `${whereClause} AND parts.removed_at IS NULL` : 'WHERE parts.removed_at IS NULL';
+      }
+      
       const sql = `SELECT json_agg(row_to_json(t)) FROM (
         SELECT 
           parts.id, parts.name, parts.description, parts.policy, parts.category, 
           parts.current_quantity, parts.minimum_quantity, parts.cost_per_unit,
           parts.unit, parts.parent_structure_id, parts.storage_location, 
-          parts.accountable_person_id, parts.sellable, parts.organization_id,
+          parts.accountable_person_id, parts.sellable, parts.organization_id, parts.removed_at,
           parent_tool.name as parent_structure_name,
           parent_tool.name as area_display,
           CASE 
