@@ -26,7 +26,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const POLICY_COLUMNS = `id, title, description_text, reasoning, status, effective_from, effective_to, created_at, updated_at,
   state_id, (SELECT ds.state_text FROM states ds WHERE ds.id = policy.state_id) AS state,
   ARRAY(SELECT ps.state_id FROM policy_sources ps WHERE ps.policy_id = policy.id AND ps.state_id IS NOT NULL ORDER BY ps.created_at, ps.id) AS observation_ids,
-  ARRAY(SELECT ps.experience_id FROM policy_sources ps WHERE ps.policy_id = policy.id AND ps.experience_id IS NOT NULL ORDER BY ps.created_at, ps.id) AS experience_ids`;
+  ARRAY(SELECT ps.experience_id FROM policy_sources ps WHERE ps.policy_id = policy.id AND ps.experience_id IS NOT NULL ORDER BY ps.created_at, ps.id) AS experience_ids,
+  (SELECT COALESCE(json_agg(json_build_object('asset_id', al.entity_id, 'type', al.entity_type, 'name', COALESCE(at.name, ap.name)) ORDER BY COALESCE(at.name, ap.name)), '[]')
+     FROM state_links al
+     LEFT JOIN tools at ON al.entity_type = 'tool' AND at.id = al.entity_id
+     LEFT JOIN parts ap ON al.entity_type = 'part' AND ap.id = al.entity_id
+     WHERE al.state_id = policy.state_id AND al.entity_type IN ('tool', 'part')) AS assets`;
 
 // For reading policies: what each source says, who and when, and how many
 // actions follow the policy. A source outside the caller's orgs (the SQL
@@ -176,6 +181,51 @@ async function saveSources(client, policyId, lists, { memberOrgIds }) {
   return null;
 }
 
+// The tools and parts a request links the policy's state to; left out when not
+// given. A problem is returned for anything but a list of ids.
+function assetList(body) {
+  const ids = body.asset_ids;
+  if (ids === undefined) return {};
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && UUID.test(id))) {
+    return { problem: 'asset_ids must be a list of ids' };
+  }
+  return { assetIds: [...new Set(ids.map((id) => id.toLowerCase()))] };
+}
+
+// Makes the tools and parts linked to the state those given: new ones are
+// added, those left out are removed and the rest are untouched. Only new ones
+// are checked. Returns a problem, for the caller to undo, when one is not found.
+// The links belong to the state, so policies that share it share them.
+async function saveAssets(client, stateId, wanted, { memberOrgIds }) {
+  if (!wanted) return null;
+  const current = (await client.query(
+    `SELECT entity_id::text AS id FROM state_links WHERE state_id = $1 AND entity_type IN ('tool', 'part')`,
+    [stateId]
+  )).rows.map((row) => row.id);
+  const added = wanted.filter((id) => !current.includes(id));
+  const removed = current.filter((id) => !wanted.includes(id));
+  if (added.length > 0) {
+    const found = (await client.query(
+      `SELECT id::text AS id, 'tool' AS type FROM tools WHERE id = ANY($1::uuid[]) AND organization_id = ANY($2::uuid[])
+       UNION ALL
+       SELECT id::text, 'part' FROM parts WHERE id = ANY($1::uuid[]) AND organization_id = ANY($2::uuid[])`,
+      [added, memberOrgIds]
+    )).rows;
+    const missing = added.find((id) => !found.some((row) => row.id === id));
+    if (missing) return `No tool or part ${missing} in your organizations`;
+    for (const { id, type } of found) {
+      await client.query('INSERT INTO state_links (state_id, entity_type, entity_id) VALUES ($1, $2, $3)', [stateId, type, id]);
+    }
+  }
+  if (removed.length > 0) {
+    await client.query(
+      `DELETE FROM state_links WHERE state_id = $1 AND entity_type IN ('tool', 'part') AND entity_id = ANY($2::uuid[])`,
+      [stateId, removed]
+    );
+  }
+  return null;
+}
+
 // The state a request names: new words for it, or the id of one a policy of the
 // organization already has. Neither is given when it is not being changed.
 function stateChoice({ state, state_id: stateId }) {
@@ -276,6 +326,8 @@ async function createPolicy(event, context) {
 
   const { lists, problem } = sourceLists(body);
   if (problem) return error(problem, 400);
+  const { assetIds, problem: assetProblem } = assetList(body);
+  if (assetProblem) return error(assetProblem, 400);
   const chosen = stateChoice(body);
   if (chosen.problem) return error(chosen.problem, 400);
   if (!chosen.text && !chosen.stateId) return error('state or state_id is required', 400);
@@ -294,6 +346,8 @@ async function createPolicy(event, context) {
     )).rows[0];
     const sourceProblem = await saveSources(client, id, lists, context);
     if (sourceProblem) return error(sourceProblem, 400);
+    const linkProblem = await saveAssets(client, stateId, assetIds, context);
+    if (linkProblem) return error(linkProblem, 400);
     // Read back after the links are saved, so the sources are in it
     const result = await client.query(`SELECT ${POLICY_COLUMNS} FROM policy WHERE id = $1`, [id]);
     if (chosen.text) search.push(stateSearchData(stateId, chosen.text));
@@ -333,10 +387,12 @@ async function updatePolicy(event, id, context) {
   if (body.effective_to !== undefined) changes.effective_to = body.effective_to;
   const { lists, problem } = sourceLists(body);
   if (problem) return error(problem, 400);
+  const { assetIds, problem: assetProblem } = assetList(body);
+  if (assetProblem) return error(assetProblem, 400);
   const chosen = stateChoice(body);
   if (chosen.problem) return error(chosen.problem, 400);
   const restated = !!(chosen.text || chosen.stateId);
-  if (Object.keys(changes).length === 0 && Object.keys(lists).length === 0 && !restated) return error('Nothing to change', 400);
+  if (Object.keys(changes).length === 0 && Object.keys(lists).length === 0 && !restated && !assetIds) return error('Nothing to change', 400);
 
   const search = [];
   const response = await inTransaction(async (client) => {
@@ -375,8 +431,16 @@ async function updatePolicy(event, id, context) {
     if (updated.rows.length === 0) return error('Policy not found', 404);
     const sourceProblem = await saveSources(client, id, lists, context);
     if (sourceProblem) return error(sourceProblem, 400);
+    if (assetIds) {
+      const { state_id: stateId } = (await client.query('SELECT state_id FROM policy WHERE id = $1', [id])).rows[0];
+      const linkProblem = await saveAssets(client, stateId, assetIds, context);
+      if (linkProblem) return error(linkProblem, 400);
+    }
     // A state no policy points to any more would read as an observation
     if (previousStateId) {
+      await client.query(
+        'DELETE FROM state_links WHERE state_id = $1 AND NOT EXISTS (SELECT 1 FROM policy WHERE state_id = $1)', [previousStateId]
+      );
       await client.query('DELETE FROM states WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM policy WHERE state_id = $1)', [previousStateId]);
     }
     const result = await client.query(`SELECT ${POLICY_COLUMNS} FROM policy WHERE id = $1`, [id]);

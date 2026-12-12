@@ -160,7 +160,8 @@ export function useAssetMutations() {
   const deletePart = useMutation({
     mutationFn: async (id: string) => {
       const result = await apiService.delete(`/parts/${id}`);
-      return result.data;
+      // { id, removed: true } when hidden (has history), { id, deleted: true } when erased
+      return result.data as { id: string; removed?: boolean; deleted?: boolean };
     },
     onMutate: async (id) => {
       await queryClient.cancelQueries({ queryKey: partsQueryKey() });
@@ -181,6 +182,18 @@ export function useAssetMutations() {
     ...offlineMutationConfig,
   });
 
+  const restorePart = useMutation({
+    mutationFn: async (id: string) => {
+      const result = await apiService.post(`/parts/${id}/restore`, {});
+      return result.data;
+    },
+    onSettled: () => {
+      // Also refreshes the removed-parts list: ['parts', 'removed'] shares this prefix
+      queryClient.invalidateQueries({ queryKey: partsQueryKey() });
+    },
+    ...offlineMutationConfig,
+  });
+
   return {
     createTool,
     createPart,
@@ -188,5 +201,6 @@ export function useAssetMutations() {
     updateTool,
     createPartsHistory,
     deletePart,
+    restorePart,
   };
 }

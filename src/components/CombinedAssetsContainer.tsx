@@ -40,6 +40,7 @@ export const CombinedAssetsContainer = () => {
   const urlParams = new URLSearchParams(window.location.search);
   const viewParam = urlParams.get('view');
   const showLowStockParam = urlParams.get('showLowStock') === 'true';
+  const showSellableParam = urlParams.get('sellable') === 'true';
   const editParam = urlParams.get('edit');
   const searchParam = urlParams.get('search') || '';
   // Rest of the "Filters" panel — previously local-state-only, so navigating
@@ -50,13 +51,14 @@ export const CombinedAssetsContainer = () => {
   const showRemovedItemsParam = urlParams.get('showRemoved') === 'true';
   const searchDescriptionsParam = urlParams.get('searchDescriptions') === 'true';
   const { toast } = useToast();
-  const { updatePart, updateTool, deletePart } = useAssetMutations();
+  const { updatePart, updateTool, deletePart, restorePart } = useAssetMutations();
   const organizationId = useOrganizationId();
   const { uploadImages, isUploading } = useImageUpload();
   const [searchTerm, setSearchTerm] = useState(searchParam);
   const [semanticResults, setSemanticResults] = useState<CombinedAsset[]>([]);
   const [isSemanticSearching, setIsSemanticSearching] = useState(false);
   const [showLowStock, setShowLowStock] = useState(showLowStockParam);
+  const [showSellable, setShowSellable] = useState(showSellableParam);
   const [showOnlyAssets, setShowOnlyAssets] = useState(showOnlyAssetsParam);
   const [showOnlyStock, setShowOnlyStock] = useState(viewParam === 'stock');
   const [showOnlyAreas, setShowOnlyAreas] = useState(showOnlyAreasParam);
@@ -119,8 +121,9 @@ export const CombinedAssetsContainer = () => {
     page: showOnlyAreas ? 0 : page, // Reset to page 0 when showing areas
     searchDescriptions,
     showLowStock,
+    showSellable,
     skipPagination: showOnlyAreas // Get all assets when showing areas (needed for proper filtering)
-  }), [searchTerm, limit, page, searchDescriptions, showLowStock, showOnlyAreas]);
+  }), [searchTerm, limit, page, searchDescriptions, showLowStock, showSellable, showOnlyAreas]);
   
   const { assets, sharedOrgsCounts, loading, createAsset, updateAsset, refetch, fetchAssets } = useCombinedAssets(showRemovedItems, assetsQueryOptions);
 
@@ -239,6 +242,7 @@ export const CombinedAssetsContainer = () => {
         newUrl.searchParams.delete('search');
       }
       if (showLowStock) newUrl.searchParams.set('showLowStock', 'true'); else newUrl.searchParams.delete('showLowStock');
+      if (showSellable) newUrl.searchParams.set('sellable', 'true'); else newUrl.searchParams.delete('sellable');
       if (showRemovedItems) newUrl.searchParams.set('showRemoved', 'true'); else newUrl.searchParams.delete('showRemoved');
       if (searchDescriptions) newUrl.searchParams.set('searchDescriptions', 'true'); else newUrl.searchParams.delete('searchDescriptions');
       if (showOnlyStock) newUrl.searchParams.set('view', 'stock');
@@ -264,13 +268,14 @@ export const CombinedAssetsContainer = () => {
         limit,
         append: false,
         searchDescriptions,
-        showLowStock
+        showLowStock,
+        showSellable
       });
     }, 250);
     return () => {
       if (debounceTimerRef.current) window.clearTimeout(debounceTimerRef.current);
     };
-  }, [searchTerm, showRemovedItems, searchDescriptions, showLowStock, showOnlyAssets, showOnlyStock, showOnlyAreas, semanticResults.length]);
+  }, [searchTerm, showRemovedItems, searchDescriptions, showLowStock, showSellable, showOnlyAssets, showOnlyStock, showOnlyAreas, semanticResults.length]);
 
   // Look up selected asset from cache (check semantic results first, then regular assets)
   const selectedAsset = selectedAssetId 
@@ -462,6 +467,16 @@ export const CombinedAssetsContainer = () => {
     setShowRemovalDialog(true);
   }, []);
 
+  const handleRestore = useCallback(async (asset: CombinedAsset) => {
+    try {
+      await restorePart.mutateAsync(asset.id);
+      toast({ title: "Success", description: "Stock item restored" });
+    } catch (error) {
+      console.error('Error restoring item:', error);
+      toast({ title: "Error", description: "Failed to restore stock item", variant: "destructive" });
+    }
+  }, [restorePart, toast]);
+
   const handleConclude = useCallback((asset: CombinedAsset) => {
     setConcludeTarget(asset);
   }, []);
@@ -524,13 +539,15 @@ export const CombinedAssetsContainer = () => {
   const handleConfirmRemoval = async (reason: string, notes: string) => {
     if (!selectedAsset) return;
 
+    let partOutcome: 'removed' | 'deleted' = 'removed';
     try {
       if (selectedAsset.type === 'asset') {
         // For assets, set status to 'removed'
         await updateTool.mutateAsync({ id: selectedAsset.id, data: { status: 'removed' } });
       } else {
-        // For stock items, delete the record like the inventory page
-        await deletePart.mutateAsync(selectedAsset.id);
+        // For stock items the server hides the part if it has history, erases it if not
+        const result = await deletePart.mutateAsync(selectedAsset.id);
+        partOutcome = result?.deleted ? 'deleted' : 'removed';
       }
 
       setShowRemovalDialog(false);
@@ -538,7 +555,7 @@ export const CombinedAssetsContainer = () => {
       
       toast({
         title: "Success",
-        description: `${selectedAsset.type === 'asset' ? 'Asset' : 'Stock item'} removed successfully`,
+        description: `${selectedAsset.type === 'asset' ? 'Asset' : 'Stock item'} ${partOutcome} successfully`,
       });
     } catch (error) {
       console.error('Error removing item:', error);
@@ -710,6 +727,8 @@ export const CombinedAssetsContainer = () => {
         setSearchDescriptions={setSearchDescriptions}
         showLowStock={showLowStock}
         setShowLowStock={setShowLowStock}
+        showSellable={showSellable}
+        setShowSellable={setShowSellable}
         showOnlyAssets={showOnlyAssets}
         setShowOnlyAssets={setShowOnlyAssets}
         showOnlyStock={showOnlyStock}
@@ -739,6 +758,7 @@ export const CombinedAssetsContainer = () => {
             onEdit={handleEdit}
             onRemove={handleRemove}
             onConclude={handleConclude}
+            onRestore={handleRestore}
             onAddObservation={handleAddObservation}
             onAddQuantity={handleAddQuantity}
             onUseQuantity={handleUseQuantity}
@@ -749,7 +769,7 @@ export const CombinedAssetsContainer = () => {
           if (!loading) {
             const nextPage = page + 1;
             setPage(nextPage);
-            fetchAssets({ page: nextPage, limit, search: searchRef.current, append: true, searchDescriptions, showLowStock });
+            fetchAssets({ page: nextPage, limit, search: searchRef.current, append: true, searchDescriptions, showLowStock, showSellable });
           }
         }}
         hasMore={!loading && assets.length >= (page + 1) * limit}
@@ -806,9 +826,9 @@ export const CombinedAssetsContainer = () => {
         >
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Delete Stock Item</AlertDialogTitle>
+              <AlertDialogTitle>Remove Stock Item</AlertDialogTitle>
               <AlertDialogDescription>
-                Are you sure you want to delete "{selectedAsset.name}"? This action cannot be undone.
+                Remove "{selectedAsset.name}"? If it has history it is hidden and its history is kept (Show Removed lists it, and you can restore it). If it has none, it is permanently deleted.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -817,7 +837,7 @@ export const CombinedAssetsContainer = () => {
                 onClick={() => handleConfirmRemoval('', '')}
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               >
-                Delete
+                Remove
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

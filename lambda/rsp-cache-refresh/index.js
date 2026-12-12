@@ -36,6 +36,7 @@ exports.handler = async (event) => {
       LEFT JOIN parts p ON sl.entity_type = 'part' AND sl.entity_id = p.id
       WHERE sl.entity_type IN ('tool', 'part')
         AND ss.stratum_type = 'ENTROPY'
+        AND NOT (sl.entity_type = 'part' AND p.removed_at IS NOT NULL)
     `;
     const assets = (await client.query(activeAssetsSql)).rows;
 

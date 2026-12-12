@@ -59,7 +59,7 @@ exports.handler = async (event) => {
     // Query 2: Get total entity counts from source tables
     const totalsSql = `
       SELECT 
-        'part' as entity_type, COUNT(*) as total FROM parts WHERE organization_id = '${escapedOrgId}'
+        'part' as entity_type, COUNT(*) as total FROM parts WHERE organization_id = '${escapedOrgId}' AND removed_at IS NULL
       UNION ALL
       SELECT 'tool', COUNT(*) FROM tools WHERE organization_id = '${escapedOrgId}'
       UNION ALL

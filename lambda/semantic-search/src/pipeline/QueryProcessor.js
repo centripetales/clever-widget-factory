@@ -179,7 +179,8 @@ class QueryProcessor {
     const tableAlias = table === 'tools' ? 't.' : '';
     const whereConditions = [
       `${tableAlias}search_embedding IS NOT NULL`,
-      `${tableAlias}organization_id = '${organizationId.replace(/'/g, "''")}'`
+      `${tableAlias}organization_id = '${organizationId.replace(/'/g, "''")}'`,
+      ...(table === 'parts' ? ['removed_at IS NULL'] : [])
     ];
 
     // Add price filtering for parts table (using cost_per_unit column)

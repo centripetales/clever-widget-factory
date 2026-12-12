@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { Info, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { useToolsData } from '@/hooks/tools/useToolsData';
 import type { PolicyChange } from '@/hooks/usePolicies';
 import type { Policy } from '@/types/policies';
 
@@ -23,15 +26,28 @@ export function PolicyFormDialog({ policy, saving, onSave, onClose }: PolicyForm
   const [description, setDescription] = useState(policy?.description_text ?? '');
   const [reasoning, setReasoning] = useState(policy?.reasoning ?? '');
   const [asking, setAsking] = useState(false);
+  const initialAssetIds = useMemo(() => policy?.assets?.map((a) => a.asset_id) ?? [], [policy]);
+  const [assetIds, setAssetIds] = useState<string[]>(initialAssetIds);
+  const [assetSearch, setAssetSearch] = useState('');
+  const { tools } = useToolsData();
+  const own = useMemo(() => tools.filter((t) => !t.is_shared_inbound), [tools]);
+  const assetName = (id: string) => own.find((t) => t.id === id)?.name ?? policy?.assets?.find((a) => a.asset_id === id)?.name ?? id;
+  const matches = assetSearch.trim()
+    ? own.filter((t) => !assetIds.includes(t.id) && t.name.toLowerCase().includes(assetSearch.trim().toLowerCase())).slice(0, 8)
+    : [];
 
-  const text = { title: title.trim(), state: state.trim(), description_text: description.trim(), reasoning: reasoning.trim() };
+  const text = {
+    title: title.trim(), state: state.trim(), description_text: description.trim(), reasoning: reasoning.trim(),
+    ...(assetIds.length !== initialAssetIds.length || assetIds.some((id) => !initialAssetIds.includes(id)) ? { asset_ids: assetIds } : {}),
+  };
   const complete = !!text.title && !!text.state && !!text.description_text;
   const sameState = !!policy?.state && text.state === policy.state.trim();
 
   // A new policy that keeps the old one's state shares it, so the two can be compared
   const replacement = () => {
-    if (!sameState || !policy?.state_id) return text;
-    const { state: _shared, ...rest } = text;
+    const withAssets = assetIds.length > 0 ? { ...text, asset_ids: assetIds } : text;
+    if (!sameState || !policy?.state_id) return withAssets;
+    const { state: _shared, ...rest } = withAssets;
     return { ...rest, state_id: policy.state_id };
   };
 
@@ -80,6 +96,46 @@ export function PolicyFormDialog({ policy, saving, onSave, onClose }: PolicyForm
               <div className="space-y-1">
                 <Label htmlFor="policy-state">State</Label>
                 <Input id="policy-state" placeholder="Wine berries were sorted" value={state} onChange={(e) => setState(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center gap-1">
+                  <Label htmlFor="policy-assets">Tools or parts it is about</Label>
+                  <HoverCard>
+                    <HoverCardTrigger asChild>
+                      <Info className="h-4 w-4 text-muted-foreground" aria-label="About linking" />
+                    </HoverCardTrigger>
+                    <HoverCardContent className="text-sm">
+                      Linked to the state, so other policies in the same state share them.
+                    </HoverCardContent>
+                  </HoverCard>
+                </div>
+                {assetIds.length > 0 && (
+                  <ul className="flex flex-wrap gap-2">
+                    {assetIds.map((id) => (
+                      <li key={id} className="flex items-center gap-1 rounded-full border px-2 py-0.5 text-sm">
+                        {assetName(id)}
+                        <button type="button" aria-label={`Unlink ${assetName(id)}`} onClick={() => setAssetIds(assetIds.filter((a) => a !== id))}>
+                          <X className="h-3 w-3" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <Input id="policy-assets" placeholder="Search tools" value={assetSearch} onChange={(e) => setAssetSearch(e.target.value)} />
+                {matches.length > 0 && (
+                  <ul className="rounded-md border">
+                    {matches.map((t) => (
+                      <li key={t.id}>
+                        <button
+                          type="button" className="w-full px-3 py-2 text-left text-sm hover:bg-muted"
+                          onClick={() => { setAssetIds([...assetIds, t.id]); setAssetSearch(''); }}
+                        >
+                          {t.name}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
               <div className="space-y-1">
                 <Label htmlFor="policy-text">Policy</Label>

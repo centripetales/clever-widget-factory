@@ -199,7 +199,7 @@ async function findLinkTargets(client, links, orgIds) {
      SELECT 'tool', id::text, name FROM tools WHERE id::text = ANY($1::text[]) AND organization_id = ANY($2::uuid[])
      UNION ALL
      SELECT 'part', id::text, name FROM parts
-       WHERE id::text = ANY($1::text[]) AND (organization_id = ANY($2::uuid[]) OR created_by_organization_id = ANY($2::uuid[]))
+       WHERE removed_at IS NULL AND id::text = ANY($1::text[]) AND (organization_id = ANY($2::uuid[]) OR created_by_organization_id = ANY($2::uuid[]))
      UNION ALL
      SELECT 'organization', id::text, name FROM organizations WHERE id::text = ANY($1::text[]) AND is_active
      UNION ALL
@@ -252,7 +252,7 @@ async function findEntityMetrics(client, entities, orgIds) {
 // (a vendor's part is usable by the org that added it, any organization by anyone).
 const ENTITY_QUERIES = {
   tool: 'SELECT id::text AS id, name, organization_id FROM tools WHERE id::text = $1 AND organization_id = ANY($2::uuid[])',
-  part: 'SELECT id::text AS id, name, organization_id FROM parts WHERE id::text = $1 AND (organization_id = ANY($2::uuid[]) OR created_by_organization_id = ANY($2::uuid[]))',
+  part: 'SELECT id::text AS id, name, organization_id FROM parts WHERE removed_at IS NULL AND id::text = $1 AND (organization_id = ANY($2::uuid[]) OR created_by_organization_id = ANY($2::uuid[]))',
   action: 'SELECT id::text AS id, title AS name, organization_id FROM actions WHERE id::text = $1 AND organization_id = ANY($2::uuid[])',
   state: "SELECT id::text AS id, left(coalesce(state_text, ''), 60) AS name, organization_id FROM states WHERE id::text = $1 AND organization_id = ANY($2::uuid[])",
   experience: "SELECT id::text AS id, 'experience of ' || entity_type AS name, organization_id FROM experiences WHERE id::text = $1 AND organization_id = ANY($2::uuid[])",
@@ -485,12 +485,13 @@ async function memberRole(cognitoUserId, orgId) {
 }
 
 // The parts among these ids, in these orgs (any org when null: a superadmin), with how much history
-// each has (stock changes and orders, which go with it when it is deleted).
+// each has (stock changes, orders and purchase lines: a part with any is removed, not deleted).
 async function partsWithHistory(ids, orgIds) {
   return withDbClient(async (client) => (await client.query(
-    `SELECT p.id::text AS id, p.organization_id, p.name,
+    `SELECT p.id::text AS id, p.organization_id, p.name, p.removed_at,
             (SELECT COUNT(*) FROM parts_history h WHERE h.part_id = p.id) AS history_count,
-            (SELECT COUNT(*) FROM parts_orders o WHERE o.part_id = p.id) AS order_count
+            (SELECT COUNT(*) FROM parts_orders o WHERE o.part_id = p.id) AS order_count,
+            (SELECT COUNT(*) FROM financial_record_items f WHERE f.part_id = p.id) AS purchase_count
      FROM parts p WHERE p.id::text = ANY($1::text[]) AND ($2::uuid[] IS NULL OR p.organization_id = ANY($2::uuid[]))`,
     [ids, orgIds]
   )).rows);
@@ -786,7 +787,7 @@ async function findPlanningAssets(client, assetIds, orgIds) {
      SELECT 'part', p.id::text, p.name, NULL, area.name,
             COALESCE(NULLIF(p.storage_location, ''), NULLIF(p.storage_vicinity, ''), NULLIF(p.legacy_storage_vicinity, ''))
      FROM parts p LEFT JOIN tools area ON area.id = p.parent_structure_id
-     WHERE p.id::text = ANY($1::text[]) AND p.organization_id = ANY($2::uuid[])`,
+     WHERE p.removed_at IS NULL AND p.id::text = ANY($1::text[]) AND p.organization_id = ANY($2::uuid[])`,
     [assetIds, orgIds]
   )).rows;
 }
@@ -2259,7 +2260,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             [toolIds, accessibleOrgIds]
           )).rows,
           parts: partIds.length === 0 ? [] : (await client.query(
-            `SELECT id::text AS id, name FROM parts WHERE id::text = ANY($1::text[]) AND organization_id = ANY($2::uuid[])`,
+            `SELECT id::text AS id, name FROM parts WHERE removed_at IS NULL AND id::text = ANY($1::text[]) AND organization_id = ANY($2::uuid[])`,
             [partIds, accessibleOrgIds]
           )).rows,
         }));
@@ -2685,20 +2686,40 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         'say how to measure it and how to read it; follow them when charting or analysing readings. ' +
         'low_stock lists the parts below their minimum quantity, like the app\'s Low Stock filter, with ' +
         'quantities, unit cost and supplier — use it to plan purchases. ' +
-        'To go through all the parts (or all the tools), or the low-stock parts, a page at a time, give type ' +
-        '(or low_stock) with page: 1, then 2, and so on until has_more is false; query then narrows by name. ' +
+        'sellable lists the parts your own organization sells (not vendors\' parts), as the Sari Sari store shows them, ' +
+        'with description, price, quantity and photo. ' +
+        'To go through all the parts (or all the tools), or the low-stock or sellable parts, a page at a time, give type ' +
+        '(or low_stock or sellable) with page: 1, then 2, and so on until has_more is false; query then narrows by name. ' +
         'Pages are in name order and hold limit assets (default 10, up to 100).',
       inputSchema: {
         query: z.string().min(1).optional().describe('Name or topic, e.g. "azolla pond" or "inverter". Required unless low_stock or type; with those it narrows by name.'),
         low_stock: z.boolean().optional().describe('Only parts below their minimum quantity'),
+        sellable: z.boolean().optional().describe('Only parts your own organization sells, with description, price, quantity and photo'),
         type: z.enum(['tool', 'part']).optional().describe('List every tool, or every part, in name order, a page at a time (give page)'),
         page: z.number().int().min(1).optional().describe('Which page, from 1, with type or low_stock; the answer says has_more'),
         limit: z.number().int().min(1).max(100).optional().describe('Max results (the page size), default 10 (100 with low_stock)'),
       },
     },
-    async ({ query, low_stock, type, page, limit }) => {
-      console.log('search_assets called with:', JSON.stringify({ query, low_stock, type, page, limit }));
+    async ({ query, low_stock, sellable, type, page, limit }) => {
+      console.log('search_assets called with:', JSON.stringify({ query, low_stock, sellable, type, page, limit }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
+      if (sellable) {
+        const size = limit || DEFAULT_LIMIT;
+        try {
+          // Your own (primary) organization only, like the Sari Sari store: vendors' parts are sellable too.
+          const rows = await withDbClient(async (client) => (await client.query(
+            `SELECT id::text AS asset_id, name, description, cost_per_unit, unit, current_quantity, image_url, COUNT(*) OVER() AS total
+             FROM parts WHERE organization_id = $1 AND sellable = true AND removed_at IS NULL AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
+             ORDER BY name, id LIMIT $3 OFFSET $4`,
+            [accessibleOrgIds[0], query || null, size, ((page || 1) - 1) * size]
+          )).rows);
+          console.log(`search_assets sellable page ${page || 1}: -> ${rows.length}`);
+          if (rows.length === 0) return { content: [{ type: 'text', text: (page || 1) > 1 ? 'No more parts on this page.' : 'No sellable parts.' }] };
+          return { content: [{ type: 'text', text: JSON.stringify(pageOf(rows.map(({ total, image_url, ...r }) => ({ type: 'part', ...r, ...(image_url && { photo: photoUrl(image_url) }) })), rows[0].total, page || 1, size, 'assets'), null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error listing sellable parts: ${err.message}` }], isError: true };
+        }
+      }
       if (low_stock) {
         try {
           // The app's rule: both quantities set and current below minimum.
@@ -2706,7 +2727,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             `SELECT p.id::text AS asset_id, p.name, p.category, p.current_quantity, p.minimum_quantity, p.unit,
                     p.cost_per_unit, p.supplier, p.storage_location, COUNT(*) OVER() AS total
              FROM parts p
-             WHERE p.organization_id = ANY($1::uuid[])
+             WHERE p.organization_id = ANY($1::uuid[]) AND p.removed_at IS NULL
                AND p.current_quantity IS NOT NULL AND p.minimum_quantity IS NOT NULL
                AND p.current_quantity < p.minimum_quantity
                AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%')
@@ -2728,7 +2749,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           const rows = await withDbClient(async (client) => (await client.query(
             type === 'part'
               ? `SELECT id::text AS asset_id, name, category, current_quantity, minimum_quantity, unit, supplier, COUNT(*) OVER() AS total
-                 FROM parts WHERE organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
+                 FROM parts WHERE removed_at IS NULL AND organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
                  ORDER BY name, id LIMIT $3 OFFSET $4`
               : `SELECT id::text AS asset_id, name, category, status::text AS status, COUNT(*) OVER() AS total
                  FROM tools WHERE organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
@@ -2752,7 +2773,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
                WHERE organization_id = ANY($1::uuid[]) AND name ILIKE '%' || $2 || '%'
              UNION ALL
              SELECT 'part', id::text, name, category, NULL::text FROM parts
-               WHERE organization_id = ANY($1::uuid[]) AND name ILIKE '%' || $2 || '%'
+               WHERE removed_at IS NULL AND organization_id = ANY($1::uuid[]) AND name ILIKE '%' || $2 || '%'
              LIMIT $3`,
             [accessibleOrgIds, query, effectiveLimit]
           )).rows;
@@ -2762,7 +2783,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
              FROM unified_embeddings ue
              LEFT JOIN tools t ON ue.entity_type = 'tool' AND t.id = ue.entity_id
              LEFT JOIN parts p ON ue.entity_type = 'part' AND p.id = ue.entity_id
-             WHERE ue.organization_id = ANY($1::uuid[]) AND ue.entity_type IN ('tool', 'part')
+             WHERE ue.organization_id = ANY($1::uuid[]) AND ue.entity_type IN ('tool', 'part') AND (ue.entity_type <> 'part' OR p.removed_at IS NULL)
                AND 1 - (ue.embedding <=> $2::vector) > $4
              ORDER BY ue.embedding <=> $2::vector
              LIMIT $3`,
@@ -2813,7 +2834,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       }
       try {
         const part = await withDbClient(async (client) => (await client.query(
-          `SELECT id::text AS id, name, unit, organization_id FROM parts WHERE id::text = $1 AND organization_id = ANY($2::uuid[])`,
+          `SELECT id::text AS id, name, unit, organization_id FROM parts WHERE removed_at IS NULL AND id::text = $1 AND organization_id = ANY($2::uuid[])`,
           [part_id, accessibleOrgIds]
         )).rows[0]);
         if (!part) return notFound([{ entity_type: 'part', entity_id: part_id }]);
@@ -2859,7 +2880,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         const parts = await withDbClient(async (client) => {
           const byName = (await client.query(
             `SELECT ${columns} FROM parts p JOIN organizations vo ON vo.id = p.organization_id
-             WHERE ${visible} AND ($3::text IS NULL OR p.name ILIKE '%' || $3 || '%')
+             WHERE ${visible} AND p.removed_at IS NULL AND ($3::text IS NULL OR p.name ILIKE '%' || $3 || '%')
              ORDER BY vo.name, p.name LIMIT $4`,
             [accessibleOrgIds, vendor_organization_id || null, query || null, effectiveLimit]
           )).rows;
@@ -2870,7 +2891,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
              FROM unified_embeddings ue
              JOIN parts p ON ue.entity_type = 'part' AND p.id = ue.entity_id
              JOIN organizations vo ON vo.id = p.organization_id
-             WHERE ${visible} AND 1 - (ue.embedding <=> $3::vector) > $5
+             WHERE ${visible} AND p.removed_at IS NULL AND 1 - (ue.embedding <=> $3::vector) > $5
              ORDER BY ue.embedding <=> $3::vector LIMIT $4`,
             [accessibleOrgIds, vendor_organization_id || null, vector, effectiveLimit, SIMILARITY_THRESHOLD]
           )).rows;
@@ -3356,11 +3377,13 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           'Tools only. true concludes it: its purpose is complete, or it can no longer or will no longer ' +
           'be worked with (a marker whose experiment is done, a pond whose liner failed). It leaves the ' +
           'active asset lists but keeps its history and experiences. false makes it available again.'),
+        removed: z.boolean().optional().describe(
+          'Parts only. false restores a part that delete_part removed (it has history), so it is listed again.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    async ({ asset_id, concluded, ...fields }) => {
-      console.log('update_asset called with:', JSON.stringify({ asset_id, concluded, fields: Object.keys(fields) }));
+    async ({ asset_id, concluded, removed, ...fields }) => {
+      console.log('update_asset called with:', JSON.stringify({ asset_id, concluded, removed, fields: Object.keys(fields) }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (!canWrite) {
         return {
@@ -3368,7 +3391,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           isError: true,
         };
       }
-      if (concluded === undefined && Object.values(fields).every((v) => v === undefined)) {
+      if (concluded === undefined && removed === undefined && Object.values(fields).every((v) => v === undefined)) {
         return { content: [{ type: 'text', text: 'Give at least one field to change.' }], isError: true };
       }
       try {
@@ -3382,12 +3405,23 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         if (concluded !== undefined && asset.type === 'part') {
           return { content: [{ type: 'text', text: 'concluded is not for a part.' }], isError: true };
         }
+        if (removed !== undefined && asset.type !== 'part') {
+          return { content: [{ type: 'text', text: 'removed is for a part. A tool is removed with remove_asset and made available again with concluded: false.' }], isError: true };
+        }
+        if (removed === true) {
+          return { content: [{ type: 'text', text: 'To remove a part use delete_part; here removed can only be false, to restore it.' }], isError: true };
+        }
         const changes = await assetChanges({ type: asset.type, fields, orgId: asset.organization_id, cognitoUserId });
         if (concluded !== undefined) changes.status = concluded ? 'concluded' : 'available';
-        const updated = await updateAsset({ cognitoUserId, orgId: asset.organization_id, type: asset.type, assetId: asset.id, changes });
+        if (removed === false) {
+          await withDbClient((client) => client.query(`UPDATE parts SET removed_at = NULL WHERE id::text = $1`, [asset.id]));
+        }
+        const updated = Object.keys(changes).length === 0 && removed === false
+          ? { name: undefined }
+          : await updateAsset({ cognitoUserId, orgId: asset.organization_id, type: asset.type, assetId: asset.id, changes });
         console.log('update_asset: updated', asset.type, asset.id);
         return { content: [{ type: 'text', text: JSON.stringify({
-          asset_id: asset.id, type: asset.type, name: updated.name, changed: [...Object.keys(fields).filter((k) => fields[k] !== undefined), ...(concluded !== undefined ? ['concluded'] : [])],
+          asset_id: asset.id, type: asset.type, name: updated.name, changed: [...Object.keys(fields).filter((k) => fields[k] !== undefined), ...(concluded !== undefined ? ['concluded'] : []), ...(removed === false ? ['restored'] : [])],
           link: ASSET_LINK(asset.id),
         }, null, 2) }] };
       } catch (err) {
@@ -3448,10 +3482,10 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
   );
 
   // One stock item, or a batch (superadmin only). A part with history (stock
-  // changes or orders) is only deleted after the person has seen what goes.
-  const deletePartsHandler = ({ batch }) => async ({ part_ids, part_id, confirm }) => {
+  // changes, orders or purchase lines) is hidden, not erased: it can be restored.
+  const deletePartsHandler = ({ batch }) => async ({ part_ids, part_id }) => {
     const ids = batch ? [...new Set(part_ids)] : [part_id];
-    console.log(batch ? 'delete_parts called with:' : 'delete_part called with:', JSON.stringify({ ids, confirm }));
+    console.log(batch ? 'delete_parts called with:' : 'delete_part called with:', JSON.stringify({ ids }));
     if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
     if (!canWrite) {
       return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow deleting parts.');
@@ -3468,29 +3502,27 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       if (!batch && !superadmin && await memberRole(cognitoUserId, found[0].organization_id) !== 'admin') {
         return refuse('Only admins can delete a part, as in the app.');
       }
-      const withHistory = found.filter((p) => Number(p.history_count) + Number(p.order_count) > 0);
-      const describe = (p) => ({ part_id: p.id, name: p.name, stock_changes: Number(p.history_count), orders: Number(p.order_count) });
-      if (withHistory.length > 0 && confirm !== true) {
-        return { content: [{ type: 'text', text: JSON.stringify({
-          deleted: false,
-          will_delete: found.map(describe),
-          not_found: missing,
-          next: 'Nothing has been deleted. These have history that goes with them and cannot be recovered. Show this to the person; only if they say yes, call again with confirm: true.',
-        }, null, 2) }] };
-      }
       const results = [];
       for (const p of found) {
+        const hasHistory = Number(p.history_count) + Number(p.order_count) + Number(p.purchase_count) > 0;
         try {
-          await deletePart({ cognitoUserId, orgId: p.organization_id, partId: p.id });
-          console.log('delete_part: deleted', p.id);
-          results.push({ part_id: p.id, name: p.name, deleted: true });
+          if (hasHistory) {
+            await withDbClient((client) => client.query(`UPDATE parts SET removed_at = COALESCE(removed_at, now()) WHERE id::text = $1`, [p.id]));
+            console.log('delete_part: removed', p.id);
+            results.push({ part_id: p.id, name: p.name, removed: true, deleted: false,
+              note: 'It has history, so it is hidden from lists and searches and its history is kept. Restore it with update_asset removed: false.' });
+          } else {
+            await deletePart({ cognitoUserId, orgId: p.organization_id, partId: p.id });
+            console.log('delete_part: deleted', p.id);
+            results.push({ part_id: p.id, name: p.name, deleted: true });
+          }
         } catch (err) {
           console.log('delete_part failed:', p.id, err.message);
-          results.push({ part_id: p.id, name: p.name, deleted: false, error: err.message });
+          results.push({ part_id: p.id, name: p.name, deleted: false, removed: false, error: err.message });
         }
       }
       const out = batch ? { results, not_found: missing } : results[0];
-      return { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], ...(results.some((r) => !r.deleted) && { isError: true }) };
+      return { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], ...(results.some((r) => r.error) && { isError: true }) };
     } catch (err) {
       console.log('delete_part failed:', err.message);
       return refuse(`Could not delete the part: ${err.message}`);
@@ -3502,14 +3534,13 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
     {
       title: 'Delete a part',
       description:
-        'Delete a part (stock item) that should not have been recorded, as the app\'s delete does. Admins ' +
-        'of its organization only (a superadmin, in any). A part with no history is deleted at once. One with history (stock changes or orders) loses ' +
-        'it too, which cannot be undone, so it takes two calls: the first, without confirm, deletes nothing ' +
-        'and returns what would go; show it to the person and, only once they say yes, call again with ' +
-        'confirm: true. Read the part back (name) to the person and only call this once they say yes.',
+        'Delete a part (stock item) that should not have been recorded. Admins of its organization only ' +
+        '(a superadmin, in any). A part with no history is deleted permanently. One with history (stock ' +
+        'changes, orders or purchases) is only removed: hidden from lists and searches with its history ' +
+        'kept, and restorable with update_asset removed: false. Read the part back (name) to the person ' +
+        'and only call this once they say yes.',
       inputSchema: {
         part_id: z.string().describe('The part\'s asset_id from search_assets'),
-        confirm: z.boolean().optional().describe('true only after the person has said yes to deleting what the first call returned'),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
@@ -3522,13 +3553,11 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       title: 'Delete parts in a batch',
       description:
         'Delete several parts (stock items) at once. Superadmin only (an admin of more than one ' +
-        'organization). Parts with no history are deleted at once; if any has history (stock changes or ' +
-        'orders), nothing is deleted until the person has seen what goes: the first call, without confirm, ' +
-        'returns it; only once they say yes, call again with confirm: true. This cannot be undone. Each ' +
-        'part is reported as deleted or with its error.',
+        'organization). Parts with no history are deleted permanently; those with history (stock changes, ' +
+        'orders or purchases) are only removed: hidden with their history kept, restorable with ' +
+        'update_asset removed: false. Each part is reported as deleted, removed or with its error.',
       inputSchema: {
         part_ids: z.array(z.string()).min(1).max(100).describe('The parts\' asset_ids from search_assets'),
-        confirm: z.boolean().optional().describe('true only after the person has said yes to deleting what the first call returned'),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
@@ -3577,7 +3606,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           const members = (await client.query(
             `SELECT 'tool' AS type, id::text AS id, name FROM tools WHERE id::text = ANY($1::text[]) AND organization_id = ANY($2::uuid[])
              UNION ALL
-             SELECT 'part', id::text, name FROM parts WHERE id::text = ANY($1::text[]) AND organization_id = ANY($2::uuid[])`,
+             SELECT 'part', id::text, name FROM parts WHERE removed_at IS NULL AND id::text = ANY($1::text[]) AND organization_id = ANY($2::uuid[])`,
             [member_ids, accessibleOrgIds]
           )).rows;
           // The System and every System it is part of, at any depth: none of
@@ -4043,7 +4072,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           asset: asset_id && (await client.query(
             `SELECT 'tool' AS type, id::text AS id, name FROM tools WHERE id::text = $1 AND organization_id = ANY($2::uuid[])
              UNION ALL
-             SELECT 'part', id::text, name FROM parts WHERE id::text = $1 AND organization_id = ANY($2::uuid[])`,
+             SELECT 'part', id::text, name FROM parts WHERE removed_at IS NULL AND id::text = $1 AND organization_id = ANY($2::uuid[])`,
             [asset_id, accessibleOrgIds]
           )).rows[0],
           missing: await missingComponents(client, { observationIds: [...initial_state_ids, ...final_state_ids], actionIds: action_ids }, accessibleOrgIds),

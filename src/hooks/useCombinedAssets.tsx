@@ -49,6 +49,7 @@ export interface CombinedAsset {
   updated_at: string;
   gps_latitude?: number;
   gps_longitude?: number;
+  removed_at?: string | null; // parts: set when removed (hidden, history kept); null/absent = in use
 }
 
 type AssetsQueryOptions = {
@@ -57,6 +58,7 @@ type AssetsQueryOptions = {
   page?: number;
   searchDescriptions?: boolean;
   showLowStock?: boolean;
+  showSellable?: boolean;
   skipPagination?: boolean;
 };
 
@@ -92,6 +94,18 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
 
   const { data: partsData = [], isLoading: partsLoading } = useQuery({
     ...partsQueryConfig,
+    ...offlineQueryConfig,
+  });
+
+  // Removed parts are only fetched while "Show Removed" is on. The key sits under
+  // ['parts'], so part mutations invalidate it too.
+  const { data: removedPartsData = [] } = useQuery({
+    queryKey: [...partsQueryKey(), 'removed'],
+    queryFn: async () => {
+      const result = await apiService.get('/parts?limit=2000&include_removed=true');
+      return result.data || [];
+    },
+    enabled: showRemovedItems,
     ...offlineQueryConfig,
   });
 
@@ -168,7 +182,7 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
 
   const { getUserName, getUserColor } = useUserNames([]);
 
-  const fetchAssets = async (fetchOptions?: { search?: string; page?: number; limit?: number; append?: boolean; searchDescriptions?: boolean; showLowStock?: boolean }) => {
+  const fetchAssets = async (fetchOptions?: { search?: string; page?: number; limit?: number; append?: boolean; searchDescriptions?: boolean; showLowStock?: boolean; showSellable?: boolean }) => {
     // Update current page for pagination
     if (fetchOptions?.page !== undefined) {
       setCurrentPage(fetchOptions.page);
@@ -250,12 +264,9 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
       filteredToolsData = filteredToolsData.filter((tool: any) => tool.status !== 'removed' && tool.status !== 'concluded');
     }
 
-    let filteredPartsData = partsData || [];
-    // Note: Parts don't have a 'removed' status - they are deleted instead
-    // When showRemovedItems is true, hide all stock items since deleted parts can't be retrieved
-    if (showRemovedItems) {
-      filteredPartsData = [];
-    }
+    // Removed parts (removed_at set) show only with "Show Removed", like removed tools
+    let filteredPartsData = (showRemovedItems ? removedPartsData : partsData || [])
+      .filter((part: any) => showRemovedItems ? !!part.removed_at : !part.removed_at);
 
     // ── Shared org tools (deduplicate against own org by id) ───────────────
     const ownToolIds = new Set(filteredToolsData.map((t: any) => t.id));
@@ -283,6 +294,12 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
         return isLowStock;
       });
       // When low stock filter is active, exclude all tools/assets
+      filteredToolsData = [];
+    }
+
+    // Apply sellable filter (parts sold in the Sari Sari store; tools are never sellable)
+    if (options?.showSellable) {
+      filteredPartsData = filteredPartsData.filter((part: any) => part.sellable === true);
       filteredToolsData = [];
     }
 
@@ -354,6 +371,7 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
     showRemovedItems,
     toolsData,
     partsData,
+    removedPartsData,
     sharedToolsData,
     sharedPartsData,
     partnerOrgIds,
@@ -364,6 +382,7 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
     options?.search,
     options?.searchDescriptions,
     options?.showLowStock,
+    options?.showSellable,
     options?.limit,
     options?.page,
     options?.skipPagination,
