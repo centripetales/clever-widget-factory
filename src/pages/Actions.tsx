@@ -185,7 +185,8 @@ export default function Actions() {
 
     // Org visibility filter (local — no API call needed)
     if (selectedOrgs.length > 0) {
-      filtered = filtered.filter(action => selectedOrgs.includes((action as any).organization_id));
+      // Positive-sum proposals assigned to the user show regardless of org selection
+      filtered = filtered.filter(action => action.status === 'external_proposal' || selectedOrgs.includes((action as any).organization_id));
     } else {
       return []; // nothing selected → show nothing
     }
