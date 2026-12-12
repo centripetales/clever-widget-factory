@@ -70,6 +70,20 @@ export default function Policies() {
                 <p className="whitespace-pre-wrap break-words">{policy.reasoning}</p>
               </div>
             )}
+            {policy.assets && policy.assets.length > 0 && (
+              <div>
+                <h3 className="font-medium text-muted-foreground">About</h3>
+                <ul className="space-y-1">
+                  {policy.assets.map((asset) => (
+                    <li key={asset.asset_id}>
+                      <Link to={`/combined-assets/${asset.asset_id}/details`} className="text-primary underline">
+                        {asset.name ?? (asset.type === 'tool' ? 'Tool' : 'Part')}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {policy.sources.length > 0 && (
               <div>
                 <h3 className="font-medium text-muted-foreground">Based on</h3>

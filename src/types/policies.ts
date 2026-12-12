@@ -10,6 +10,13 @@ export interface PolicySource {
   by: string | null;
 }
 
+/** A tool or part the policy's state is about. */
+export interface PolicyAsset {
+  asset_id: string;
+  type: 'tool' | 'part';
+  name: string | null;
+}
+
 export interface Policy {
   id: string;
   title: string;
@@ -23,6 +30,7 @@ export interface Policy {
   /** How many actions follow it. */
   action_count: number;
   sources: PolicySource[];
+  assets?: PolicyAsset[];
 }
 
 /** What a person writes; the sources are linked through Claude. */
@@ -33,4 +41,6 @@ export interface PolicyText {
   /** The state in words, or the id of one to share; exactly one of them. */
   state?: string;
   state_id?: string;
+  /** The tools and parts its state is about (the whole list). */
+  asset_ids?: string[];
 }
