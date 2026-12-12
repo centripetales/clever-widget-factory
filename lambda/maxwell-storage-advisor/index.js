@@ -94,6 +94,7 @@ exports.handler = async (event) => {
       LEFT JOIN tools parent_tool ON COALESCE(t.parent_structure_id, p.parent_structure_id) = parent_tool.id
       WHERE ue.entity_type IN ('tool', 'part')
         AND ue.organization_id = '${safeOrgId}'
+        AND NOT (ue.entity_type = 'part' AND p.removed_at IS NOT NULL)
       ORDER BY similarity DESC
       LIMIT 10
     `;

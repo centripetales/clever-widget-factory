@@ -273,7 +273,7 @@ async function handleGetCategories(params, organizationId, actionGroup, apiPath,
       SELECT DISTINCT category FROM (
         SELECT category FROM tools WHERE organization_id = '${escapeLiteral(organizationId)}' AND category IS NOT NULL AND category != ''
         UNION
-        SELECT category FROM parts WHERE organization_id = '${escapeLiteral(organizationId)}' AND category IS NOT NULL AND category != ''
+        SELECT category FROM parts WHERE organization_id = '${escapeLiteral(organizationId)}' AND removed_at IS NULL AND category IS NOT NULL AND category != ''
       ) combined ORDER BY category ASC`;
 
     const rows = await queryJSON(sql);

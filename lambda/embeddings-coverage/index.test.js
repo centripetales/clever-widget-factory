@@ -298,6 +298,7 @@ describe('Embeddings Coverage Lambda', () => {
       // Second query should be for total entity counts
       const totalsQuery = query.mock.calls[1][0];
       expect(totalsQuery).toContain('FROM parts');
+      expect(totalsQuery).toMatch(/FROM parts WHERE[^\n]*removed_at IS NULL/);
       expect(totalsQuery).toContain('FROM tools');
       expect(totalsQuery).toContain('FROM actions');
       expect(totalsQuery).toContain('FROM issues');

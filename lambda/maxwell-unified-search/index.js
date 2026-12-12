@@ -103,7 +103,7 @@ function buildSubquery(entityType, embeddingVector, safeOrgId, perTypeLimit, dat
     'sellable', p.sellable
   ) AS details
 FROM unified_embeddings ue
-JOIN parts p ON ue.entity_id = p.id AND p.organization_id = '${safeOrgId}'::uuid
+JOIN parts p ON ue.entity_id = p.id AND p.organization_id = '${safeOrgId}'::uuid AND p.removed_at IS NULL
 WHERE ${baseWhere}${dateFilter}
 ${orderLimit})`;
 

@@ -193,6 +193,7 @@ async function handleIdentifyDroneMonitoringTargets(params, organizationId, buil
         LIMIT 1
       ) recent_gps ON true
       WHERE p.organization_id = '${escapeLiteral(organizationId)}'
+        AND p.removed_at IS NULL
         AND p.id ${assetFilter}
     `;
 
