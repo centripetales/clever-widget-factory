@@ -49,6 +49,7 @@ export interface CombinedAsset {
   updated_at: string;
   gps_latitude?: number;
   gps_longitude?: number;
+  removed_at?: string | null; // parts: set when removed (hidden, history kept); null/absent = in use
 }
 
 type AssetsQueryOptions = {
@@ -93,6 +94,18 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
 
   const { data: partsData = [], isLoading: partsLoading } = useQuery({
     ...partsQueryConfig,
+    ...offlineQueryConfig,
+  });
+
+  // Removed parts are only fetched while "Show Removed" is on. The key sits under
+  // ['parts'], so part mutations invalidate it too.
+  const { data: removedPartsData = [] } = useQuery({
+    queryKey: [...partsQueryKey(), 'removed'],
+    queryFn: async () => {
+      const result = await apiService.get('/parts?limit=2000&include_removed=true');
+      return result.data || [];
+    },
+    enabled: showRemovedItems,
     ...offlineQueryConfig,
   });
 
@@ -251,12 +264,9 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
       filteredToolsData = filteredToolsData.filter((tool: any) => tool.status !== 'removed' && tool.status !== 'concluded');
     }
 
-    let filteredPartsData = partsData || [];
-    // Note: Parts don't have a 'removed' status - they are deleted instead
-    // When showRemovedItems is true, hide all stock items since deleted parts can't be retrieved
-    if (showRemovedItems) {
-      filteredPartsData = [];
-    }
+    // Removed parts (removed_at set) show only with "Show Removed", like removed tools
+    let filteredPartsData = (showRemovedItems ? removedPartsData : partsData || [])
+      .filter((part: any) => showRemovedItems ? !!part.removed_at : !part.removed_at);
 
     // ── Shared org tools (deduplicate against own org by id) ───────────────
     const ownToolIds = new Set(filteredToolsData.map((t: any) => t.id));
@@ -361,6 +371,7 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
     showRemovedItems,
     toolsData,
     partsData,
+    removedPartsData,
     sharedToolsData,
     sharedPartsData,
     partnerOrgIds,
