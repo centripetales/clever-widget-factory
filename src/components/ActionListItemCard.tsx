@@ -175,6 +175,9 @@ export function ActionListItemCard({
 
           <div className="flex flex-wrap gap-2 overflow-hidden">
             {/* Action Type Indicator */}
+            {action.status === 'external_proposal' && (
+              <Badge variant="outline" className="bg-purple-100 text-purple-600 border-purple-300">Proposal</Badge>
+            )}
             {action.asset ? (
               <Badge variant="outline" className="bg-blue-100 text-blue-600 border-blue-300 max-w-full overflow-hidden">
                 <span className="truncate">
