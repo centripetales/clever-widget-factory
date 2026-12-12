@@ -1539,13 +1539,14 @@ describe('create_asset and update_asset', () => {
   });
 
   describe('delete_part and delete_parts', () => {
-    const part = (id, history = 0, orders = 0) => ({ id, organization_id: 'org-a', name: `Part ${id}`, history_count: String(history), order_count: String(orders) });
+    const part = (id, history = 0, orders = 0, purchases = 0) => ({ id, organization_id: 'org-a', name: `Part ${id}`, history_count: String(history), order_count: String(orders), purchase_count: String(purchases) });
     const partsDb = (role, parts, admins = 2) => (sql) => {
       if (sql.includes('FROM parts p')) return parts;
       if (sql.includes('COUNT(*) AS n')) return [{ n: String(admins) }];
       if (sql.includes('SELECT role')) return [{ role }];
       return [];
     };
+    const removals = () => queries.filter((q) => q.sql.includes('SET removed_at = COALESCE'));
 
     test('a part without history is deleted at once, through the core service in its org', async () => {
       rows = partsDb('admin', [part('part-1')], 1);
@@ -1558,22 +1559,26 @@ describe('create_asset and update_asset', () => {
       assert.strictEqual(event.path, '/api/parts/part-1');
       assert.strictEqual(event.headers['X-Organization-Id'], 'org-a');
       assert.strictEqual(JSON.parse(result.content[0].text).deleted, true);
+      assert.strictEqual(removals().length, 0);
     });
 
-    test('a part with history needs confirm; non-admins and unknown parts are refused', async () => {
-      rows = partsDb('admin', [part('part-1', 3, 1)], 1);
+    test('a part with stock changes, orders or purchases is removed without confirm, not deleted; non-admins and unknown parts are refused', async () => {
       const client = await connect(['org-a'], 'Stefan Hamilton', writer);
-      const first = JSON.parse((await client.callTool({ name: 'delete_part', arguments: { part_id: 'part-1' } })).content[0].text);
-      assert.strictEqual(first.deleted, false);
-      assert.deepStrictEqual(first.will_delete, [{ part_id: 'part-1', name: 'Part part-1', stock_changes: 3, orders: 1 }]);
+      for (const p of [part('part-1', 3), part('part-1', 0, 1), part('part-1', 0, 0, 2)]) {
+        queries.length = 0;
+        rows = partsDb('admin', [p], 1);
+        const out = JSON.parse((await client.callTool({ name: 'delete_part', arguments: { part_id: 'part-1' } })).content[0].text);
+        assert.strictEqual(out.removed, true);
+        assert.strictEqual(out.deleted, false);
+        assert.match(out.note, /restore/i);
+        assert.deepStrictEqual(removals().map((q) => q.params), [['part-1']]);
+      }
       assert.strictEqual(invocations.length, 0);
-      await client.callTool({ name: 'delete_part', arguments: { part_id: 'part-1', confirm: true } });
-      assert.strictEqual(invocations.length, 1);
       rows = partsDb('contributor', [part('part-2')], 1);
       assert.match((await client.callTool({ name: 'delete_part', arguments: { part_id: 'part-2' } })).content[0].text, /Only admins/);
       rows = partsDb('admin', [], 1);
       assert.strictEqual((await client.callTool({ name: 'delete_part', arguments: { part_id: 'nope' } })).isError, true);
-      assert.strictEqual(invocations.length, 1);
+      assert.strictEqual(invocations.length, 0);
     });
 
     test('a superadmin deletes in an org they are not a member of; others only in their own', async () => {
@@ -1590,23 +1595,31 @@ describe('create_asset and update_asset', () => {
       assert.strictEqual(invocations.length, 1);
     });
 
-    test('the batch is superadmin only, waits for confirm when any part has history, and reports each part', async () => {
+    test('the batch is superadmin only, needs no confirm, and reports each part as deleted or removed', async () => {
       const client = await connect(['org-a'], 'Stefan Hamilton', writer);
       rows = partsDb('admin', [part('part-1')], 1);
       const refused = await client.callTool({ name: 'delete_parts', arguments: { part_ids: ['part-1'] } });
       assert.match(refused.content[0].text, /superadmin/);
       rows = partsDb('admin', [part('part-1'), part('part-2', 2)]);
-      const first = JSON.parse((await client.callTool({ name: 'delete_parts', arguments: { part_ids: ['part-1', 'part-2', 'gone'] } })).content[0].text);
-      assert.strictEqual(first.deleted, false);
-      assert.deepStrictEqual(first.not_found, ['gone']);
-      assert.strictEqual(invocations.length, 0);
-      const done = JSON.parse((await client.callTool({ name: 'delete_parts', arguments: { part_ids: ['part-1', 'part-2'], confirm: true } })).content[0].text);
-      assert.deepStrictEqual(done.results.map((r) => r.deleted), [true, true]);
-      assert.strictEqual(invocations.length, 2);
-      rows = partsDb('admin', [part('part-3')]);
-      await client.callTool({ name: 'delete_parts', arguments: { part_ids: ['part-3'] } });
-      assert.strictEqual(invocations.length, 3);
+      const done = JSON.parse((await client.callTool({ name: 'delete_parts', arguments: { part_ids: ['part-1', 'part-2', 'gone'] } })).content[0].text);
+      assert.deepStrictEqual(done.results.map((r) => [r.deleted, r.removed]), [[true, undefined], [false, true]]);
+      assert.deepStrictEqual(done.not_found, ['gone']);
+      assert.strictEqual(invocations.length, 1);
+      assert.deepStrictEqual(removals().map((q) => q.params), [['part-2']]);
     });
+  });
+
+  test('update_asset removed: false restores a removed part; true or a tool is refused', async () => {
+    const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+    rows = db('admin', { asset: { type: 'part', id: 'part-1', organization_id: 'org-a', name: 'Nylon' } });
+    const result = await client.callTool({ name: 'update_asset', arguments: { asset_id: 'part-1', removed: false } });
+    assert.strictEqual(result.isError, undefined);
+    assert.deepStrictEqual(queries.filter((q) => q.sql.includes('SET removed_at = NULL')).map((q) => q.params), [['part-1']]);
+    assert.strictEqual(invocations.length, 0);
+    assert.deepStrictEqual(JSON.parse(result.content[0].text).changed, ['restored']);
+    assert.strictEqual((await client.callTool({ name: 'update_asset', arguments: { asset_id: 'part-1', removed: true } })).isError, true);
+    rows = db('admin', { asset: { type: 'tool', id: 'tool-1', organization_id: 'org-a', name: 'Wrench' } });
+    assert.strictEqual((await client.callTool({ name: 'update_asset', arguments: { asset_id: 'tool-1', removed: false } })).isError, true);
   });
 
   test('nothing to change, or an asset outside the caller orgs, changes nothing', async () => {
