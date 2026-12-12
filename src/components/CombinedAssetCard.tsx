@@ -26,6 +26,7 @@ interface CombinedAssetCardProps {
   onEdit: (asset: CombinedAsset) => void;
   onRemove: (asset: CombinedAsset) => void;
   onConclude?: (asset: CombinedAsset) => void;
+  onRestore?: (asset: CombinedAsset) => void;
   onAddQuantity?: (asset: CombinedAsset) => void;
   onUseQuantity?: (asset: CombinedAsset) => void;
   onAskMaxwell?: (asset: CombinedAsset) => void;
@@ -63,6 +64,7 @@ const arePropsEqual = (prevProps: CombinedAssetCardProps, nextProps: CombinedAss
     name: prevAsset.name !== nextAsset.name,
     type: prevAsset.type !== nextAsset.type,
     status: prevAsset.status !== nextAsset.status,
+    removed_at: prevAsset.removed_at !== nextAsset.removed_at,
     current_quantity: prevAsset.current_quantity !== nextAsset.current_quantity,
     accountable_person_name: prevAsset.accountable_person_name !== nextAsset.accountable_person_name,
     accountable_person_color: prevAsset.accountable_person_color !== nextAsset.accountable_person_color,
@@ -109,6 +111,7 @@ export const CombinedAssetCard = memo(({
   onEdit,
   onRemove,
   onConclude,
+  onRestore,
   onAddQuantity,
   onUseQuantity,
   onAskMaxwell,
@@ -141,6 +144,9 @@ export const CombinedAssetCard = memo(({
       }
       return null;
     } else {
+      if (asset.removed_at) {
+        return <Badge variant="outline" className="text-gray-600 border-gray-600">Removed</Badge>;
+      }
       const isLowStock = asset.minimum_quantity && asset.current_quantity && asset.current_quantity <= asset.minimum_quantity;
       if (isLowStock) {
         return <Badge variant="outline" className="text-red-600 border-red-600">Low Stock</Badge>;
@@ -158,7 +164,7 @@ export const CombinedAssetCard = memo(({
 
   const statusBadge = useMemo(() => {
     return getStatusBadge();
-  }, [asset.type, asset.status, asset.minimum_quantity, asset.current_quantity]);
+  }, [asset.type, asset.status, asset.removed_at, asset.minimum_quantity, asset.current_quantity]);
 
   const iconColor = useMemo(() => {
     return getIconColor();
@@ -256,7 +262,7 @@ export const CombinedAssetCard = memo(({
 
         {(asset.type === 'asset' || asset.category || asset.is_shared_inbound) && (
           <div className="flex flex-wrap gap-1 -mt-1">
-            {asset.type === 'asset' && statusBadge}
+            {(asset.type === 'asset' || asset.removed_at) && statusBadge}
             {asset.category && asset.category !== 'Electric Tool' && asset.category !== 'Biological' && (
               <Badge variant="outline" className="text-xs">{asset.category}</Badge>
             )}
@@ -611,7 +617,20 @@ export const CombinedAssetCard = memo(({
                 </TooltipProvider>
               )}
 
-              {isAdmin && (
+              {isAdmin && asset.type === 'stock' && asset.removed_at && onRestore && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRestore(asset);
+                  }}
+                >
+                  Restore
+                </Button>
+              )}
+
+              {isAdmin && !(asset.type === 'stock' && asset.removed_at) && (
                 <TooltipProvider>
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -631,7 +650,7 @@ export const CombinedAssetCard = memo(({
                       </div>
                     </TooltipTrigger>
                     <TooltipContent>
-                      <p>{asset.is_shared_inbound ? "Deleting is disabled for shared assets" : "Delete"}</p>
+                      <p>{asset.is_shared_inbound ? "Removing is disabled for shared assets" : "Remove"}</p>
                     </TooltipContent>
                   </Tooltip>
                 </TooltipProvider>
