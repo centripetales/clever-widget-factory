@@ -3796,7 +3796,7 @@ exports.handler = async (event) => {
       }
       if (status) {
         if (status === 'unresolved') {
-          whereConditions.push(`a.status IN ('not_started', 'in_progress', 'blocked')`);
+          whereConditions.push(`(a.status IN ('not_started', 'in_progress', 'blocked') OR (a.status = 'external_proposal' AND a.assigned_to IS NOT NULL))`);
         } else {
           whereConditions.push(`a.status = '${status}'`);
         }

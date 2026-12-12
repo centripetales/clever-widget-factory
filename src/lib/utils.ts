@@ -108,6 +108,15 @@ export function getActionBorderStyle(
     };
   }
   
+  // Purple border for positive-sum proposals (not a standard action)
+  if (action.status === 'external_proposal') {
+    return {
+      bgColor: 'bg-background',
+      borderColor: 'border-purple-500 border-2 shadow-purple-200 shadow-lg dark:border-purple-600 dark:shadow-purple-900',
+      textColor: 'text-foreground'
+    };
+  }
+
   // Yellow border when there are implementation updates AND there was first a policy agreement
   // This ensures proper progression: Gray → Blue → Yellow → Green
   if (hasImplementationUpdates && hasPolicy && hasPolicyAgreement) {
