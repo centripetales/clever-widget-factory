@@ -121,6 +121,7 @@ exports.handler = async (event) => {
         AND ue.entity_id = p.id
       WHERE p.organization_id = '${safeOrgId}'
         AND p.sellable = true
+        AND p.removed_at IS NULL
         AND ue.embedding IS NOT NULL
       ORDER BY similarity DESC
       LIMIT 10

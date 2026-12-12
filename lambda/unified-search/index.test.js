@@ -158,6 +158,12 @@ describe('Unified Search Lambda', () => {
       expect(sqlQuery).toContain("entity_type IN ('part','tool')");
     });
 
+    test('should leave out removed parts', async () => {
+      query.mockResolvedValue([]);
+      await handler({ httpMethod: 'POST', body: JSON.stringify({ query: 'test' }) });
+      expect(query.mock.calls[0][0]).toContain('rp.removed_at IS NOT NULL');
+    });
+
     test('should respect custom limit parameter', async () => {
       query.mockResolvedValue([]);
       

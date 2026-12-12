@@ -146,6 +146,7 @@ describe('Embeddings Regenerate Lambda', () => {
       
       const sql = query.mock.calls[0][0];
       expect(sql).toContain('FROM parts');
+      expect(sql).toContain('removed_at IS NULL');
       expect(sql).toContain(mockEntityId);
       expect(sql).toContain(mockOrganizationId);
     });

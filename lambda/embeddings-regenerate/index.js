@@ -157,7 +157,7 @@ exports.handler = async (event) => {
         SELECT * 
         FROM ${entityConfig.table}
         WHERE id = '${escapedEntityId}'
-          AND organization_id = '${escapedOrgId}'
+          AND organization_id = '${escapedOrgId}'${entityConfig.table === 'parts' ? '\n          AND removed_at IS NULL' : ''}
         LIMIT 1
       `;
       

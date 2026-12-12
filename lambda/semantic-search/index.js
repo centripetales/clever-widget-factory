@@ -69,7 +69,7 @@ exports.handler = async (event) => {
     
     // Build organization filter (escape single quotes to prevent SQL injection)
     const escapedOrgId = organizationId.replace(/'/g, "''");
-    const orgFilter = `AND organization_id = '${escapedOrgId}'`;
+    const orgFilter = `AND organization_id = '${escapedOrgId}'${table === 'parts' ? ' AND removed_at IS NULL' : ''}`;
     
     // First, check if stored embeddings have the correct dimensions
     // This diagnostic query helps identify dimension mismatches

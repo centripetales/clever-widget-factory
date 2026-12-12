@@ -1236,7 +1236,7 @@ const SAME_PRODUCT_PROMPT = 'You match a purchase line from a receipt to the ven
 // item into another part 3% of the time (search alone merged about 30%).
 async function matchVendorPart(line, vendorId, organizationId) {
   const exact = (await pool.query(
-    `SELECT id FROM parts WHERE organization_id = $1 AND created_by_organization_id = $2 AND lower(btrim(name)) = lower(btrim($3)) LIMIT 1`,
+    `SELECT id FROM parts WHERE organization_id = $1 AND created_by_organization_id = $2 AND removed_at IS NULL AND lower(btrim(name)) = lower(btrim($3)) LIMIT 1`,
     [vendorId, organizationId, line.purchase_text]
   )).rows[0];
   if (exact) return exact.id;
@@ -1245,7 +1245,7 @@ async function matchVendorPart(line, vendorId, organizationId) {
   const candidates = (await pool.query(
     `SELECT p.id, p.name, p.description, p.unit, 1 - (ue.embedding <=> $3::vector) AS similarity
        FROM unified_embeddings ue JOIN parts p ON ue.entity_type = 'part' AND p.id = ue.entity_id
-      WHERE p.organization_id = $1 AND p.created_by_organization_id = $2
+      WHERE p.organization_id = $1 AND p.created_by_organization_id = $2 AND p.removed_at IS NULL
       ORDER BY ue.embedding <=> $3::vector LIMIT 3`,
     [vendorId, organizationId, vector]
   )).rows.filter((candidate) => Number(candidate.similarity) >= 0.3);
@@ -1265,13 +1265,13 @@ async function matchVendorPart(line, vendorId, organizationId) {
 // from any vendor); otherwise the web, through Bedrock's web grounding. Not found: null, and nothing is guessed.
 async function whatItemIs(line, vendorName, organizationId) {
   const known = (await pool.query(
-    `SELECT description, category FROM parts WHERE created_by_organization_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND description IS NOT NULL ORDER BY updated_at DESC LIMIT 1`,
+    `SELECT description, category FROM parts WHERE created_by_organization_id = $1 AND removed_at IS NULL AND lower(btrim(name)) = lower(btrim($2)) AND description IS NOT NULL ORDER BY updated_at DESC LIMIT 1`,
     [organizationId, line.purchase_text]
   )).rows[0];
   if (known) return { description: known.description, category: known.category, source: null };
 
   const categories = (await pool.query(
-    'SELECT DISTINCT category FROM parts WHERE created_by_organization_id = $1 AND category IS NOT NULL ORDER BY category LIMIT 60', [organizationId]
+    'SELECT DISTINCT category FROM parts WHERE created_by_organization_id = $1 AND removed_at IS NULL AND category IS NOT NULL ORDER BY category LIMIT 60', [organizationId]
   )).rows.map((row) => row.category);
   const reply = await bedrock.send(new ConverseCommand({
     modelId: WEB_LOOKUP_MODEL_ID,

@@ -118,6 +118,13 @@ describe('Property 1: Bug Condition — buildSubquery JOIN must not cast entity_
 // Sanity: VALID_ENTITY_TYPES export includes all JOIN entity types
 // ---------------------------------------------------------------------------
 
+describe('removed parts', () => {
+  it('buildSubquery(part) leaves out removed parts', () => {
+    const sql = buildSubquery('part', SAMPLE_VECTOR, SAMPLE_ORG_ID, 3);
+    expect(sql).toContain('p.removed_at IS NULL');
+  });
+});
+
 describe('VALID_ENTITY_TYPES export', () => {
   it('includes all JOIN entity types', () => {
     for (const t of JOIN_ENTITY_TYPES) {
