@@ -21,6 +21,8 @@ const OBS_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const EXP = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
 const STATE = '55555555-5555-5555-5555-555555555555';
 const OTHER_STATE = '66666666-6666-6666-6666-666666666666';
+const TOOL = '77777777-7777-7777-7777-777777777777';
+const PART = '88888888-8888-8888-8888-888888888888';
 
 // Capture every SQL call instead of hitting a database.
 let queries;
@@ -58,9 +60,11 @@ const saved = {
 };
 
 // What the database holds: the sources linked now, and the ids that exist
-const database = ({ linked = { state_id: [], experience_id: [] }, existing = [OBS_A, OBS_B, EXP] } = {}) => (sql) => {
+const database = ({ linked = { state_id: [], experience_id: [] }, existing = [OBS_A, OBS_B, EXP], assets = [], found = [TOOL, PART] } = {}) => (sql) => {
   const current = sql.match(/^SELECT (state_id|experience_id) AS id FROM policy_sources/);
   if (current) return linked[current[1]].map((id) => ({ id }));
+  if (/^SELECT entity_id::text AS id FROM state_links/.test(sql)) return assets.map((id) => ({ id }));
+  if (/FROM tools WHERE id = ANY/.test(sql)) return found.map((id) => ({ id, type: id === PART ? 'part' : 'tool' }));
   if (/FROM states s\s+WHERE|FROM experiences WHERE/.test(sql)) return existing.map((id) => ({ id }));
   if (/^INSERT INTO states/.test(sql)) return [{ id: STATE }];
   if (/^\s*(INSERT INTO policy \(|UPDATE policy)/.test(sql)) return [{ id: POLICY }];
@@ -231,6 +235,44 @@ describe('the state a policy applies in', () => {
   test('is not an observation a policy can rest on', async () => {
     await create({ state: 's', observation_ids: [OBS_A] });
     assert.match(ran(/FROM states s\s+WHERE/)[0].sql, /NOT EXISTS \(SELECT 1 FROM policy sp WHERE sp\.state_id = s\.id\)/);
+  });
+});
+
+describe('the tools and parts a policy\'s state is linked to', () => {
+  test('are linked to the state when the policy is created', async () => {
+    const { status } = await call('POST', { title: 'Jackhammer', description_text: 'Check the gear oil.', state: 'Someone borrows the jackhammer', asset_ids: [TOOL, PART] });
+    assert.strictEqual(status, 200);
+    assert.deepStrictEqual(ran(/^INSERT INTO state_links/).map((q) => q.params), [[STATE, 'tool', TOOL], [STATE, 'part', PART]]);
+  });
+
+  test('add and remove only what changed, on the policy\'s state', async () => {
+    rows = database({ assets: [TOOL], found: [PART] });
+    const { status } = await call('PUT', { asset_ids: [PART] }, POLICY);
+    assert.strictEqual(status, 200);
+    assert.deepStrictEqual(ran(/^INSERT INTO state_links/).map((q) => q.params), [[STATE, 'part', PART]]);
+    assert.deepStrictEqual(ran(/^DELETE FROM state_links WHERE state_id = \$1 AND entity_type/).map((q) => q.params), [[STATE, [TOOL]]]);
+  });
+
+  test('touch no link already there', async () => {
+    rows = database({ assets: [TOOL] });
+    await call('PUT', { asset_ids: [TOOL] }, POLICY);
+    assert.strictEqual(ran(/INSERT INTO state_links|DELETE FROM state_links/).length, 0);
+  });
+
+  test('are undone when one is not a tool or part of theirs', async () => {
+    rows = database({ found: [] });
+    const { status } = await call('PUT', { asset_ids: [TOOL] }, POLICY);
+    assert.strictEqual(status, 400);
+    assert.strictEqual(queries.at(-1).sql, 'ROLLBACK');
+  });
+
+  test('must be a list of ids', async () => {
+    assert.strictEqual((await call('PUT', { asset_ids: ['nope'] }, POLICY)).status, 400);
+  });
+
+  test('are read back with the policy', async () => {
+    await call('GET');
+    assert.match(queries[0].sql, /'asset_id', al\.entity_id/);
   });
 });
 
