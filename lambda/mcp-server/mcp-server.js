@@ -2709,7 +2709,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           // Your own (primary) organization only, like the Sari Sari store: vendors' parts are sellable too.
           const rows = await withDbClient(async (client) => (await client.query(
             `SELECT id::text AS asset_id, name, description, cost_per_unit, unit, current_quantity, image_url, COUNT(*) OVER() AS total
-             FROM parts WHERE organization_id = $1 AND sellable = true AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
+             FROM parts WHERE organization_id = $1 AND sellable = true AND removed_at IS NULL AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
              ORDER BY name, id LIMIT $3 OFFSET $4`,
             [accessibleOrgIds[0], query || null, size, ((page || 1) - 1) * size]
           )).rows);
