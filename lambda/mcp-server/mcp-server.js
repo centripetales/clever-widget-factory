@@ -2685,20 +2685,40 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         'say how to measure it and how to read it; follow them when charting or analysing readings. ' +
         'low_stock lists the parts below their minimum quantity, like the app\'s Low Stock filter, with ' +
         'quantities, unit cost and supplier — use it to plan purchases. ' +
-        'To go through all the parts (or all the tools), or the low-stock parts, a page at a time, give type ' +
-        '(or low_stock) with page: 1, then 2, and so on until has_more is false; query then narrows by name. ' +
+        'sellable lists the parts your own organization sells (not vendors\' parts), as the Sari Sari store shows them, ' +
+        'with description, price, quantity and photo. ' +
+        'To go through all the parts (or all the tools), or the low-stock or sellable parts, a page at a time, give type ' +
+        '(or low_stock or sellable) with page: 1, then 2, and so on until has_more is false; query then narrows by name. ' +
         'Pages are in name order and hold limit assets (default 10, up to 100).',
       inputSchema: {
         query: z.string().min(1).optional().describe('Name or topic, e.g. "azolla pond" or "inverter". Required unless low_stock or type; with those it narrows by name.'),
         low_stock: z.boolean().optional().describe('Only parts below their minimum quantity'),
+        sellable: z.boolean().optional().describe('Only parts your own organization sells, with description, price, quantity and photo'),
         type: z.enum(['tool', 'part']).optional().describe('List every tool, or every part, in name order, a page at a time (give page)'),
         page: z.number().int().min(1).optional().describe('Which page, from 1, with type or low_stock; the answer says has_more'),
         limit: z.number().int().min(1).max(100).optional().describe('Max results (the page size), default 10 (100 with low_stock)'),
       },
     },
-    async ({ query, low_stock, type, page, limit }) => {
-      console.log('search_assets called with:', JSON.stringify({ query, low_stock, type, page, limit }));
+    async ({ query, low_stock, sellable, type, page, limit }) => {
+      console.log('search_assets called with:', JSON.stringify({ query, low_stock, sellable, type, page, limit }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
+      if (sellable) {
+        const size = limit || DEFAULT_LIMIT;
+        try {
+          // Your own (primary) organization only, like the Sari Sari store: vendors' parts are sellable too.
+          const rows = await withDbClient(async (client) => (await client.query(
+            `SELECT id::text AS asset_id, name, description, cost_per_unit, unit, current_quantity, image_url, COUNT(*) OVER() AS total
+             FROM parts WHERE organization_id = $1 AND sellable = true AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
+             ORDER BY name, id LIMIT $3 OFFSET $4`,
+            [accessibleOrgIds[0], query || null, size, ((page || 1) - 1) * size]
+          )).rows);
+          console.log(`search_assets sellable page ${page || 1}: -> ${rows.length}`);
+          if (rows.length === 0) return { content: [{ type: 'text', text: (page || 1) > 1 ? 'No more parts on this page.' : 'No sellable parts.' }] };
+          return { content: [{ type: 'text', text: JSON.stringify(pageOf(rows.map(({ total, image_url, ...r }) => ({ type: 'part', ...r, ...(image_url && { photo: photoUrl(image_url) }) })), rows[0].total, page || 1, size, 'assets'), null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error listing sellable parts: ${err.message}` }], isError: true };
+        }
+      }
       if (low_stock) {
         try {
           // The app's rule: both quantities set and current below minimum.

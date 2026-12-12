@@ -40,6 +40,7 @@ export const CombinedAssetsContainer = () => {
   const urlParams = new URLSearchParams(window.location.search);
   const viewParam = urlParams.get('view');
   const showLowStockParam = urlParams.get('showLowStock') === 'true';
+  const showSellableParam = urlParams.get('sellable') === 'true';
   const editParam = urlParams.get('edit');
   const searchParam = urlParams.get('search') || '';
   // Rest of the "Filters" panel — previously local-state-only, so navigating
@@ -57,6 +58,7 @@ export const CombinedAssetsContainer = () => {
   const [semanticResults, setSemanticResults] = useState<CombinedAsset[]>([]);
   const [isSemanticSearching, setIsSemanticSearching] = useState(false);
   const [showLowStock, setShowLowStock] = useState(showLowStockParam);
+  const [showSellable, setShowSellable] = useState(showSellableParam);
   const [showOnlyAssets, setShowOnlyAssets] = useState(showOnlyAssetsParam);
   const [showOnlyStock, setShowOnlyStock] = useState(viewParam === 'stock');
   const [showOnlyAreas, setShowOnlyAreas] = useState(showOnlyAreasParam);
@@ -119,8 +121,9 @@ export const CombinedAssetsContainer = () => {
     page: showOnlyAreas ? 0 : page, // Reset to page 0 when showing areas
     searchDescriptions,
     showLowStock,
+    showSellable,
     skipPagination: showOnlyAreas // Get all assets when showing areas (needed for proper filtering)
-  }), [searchTerm, limit, page, searchDescriptions, showLowStock, showOnlyAreas]);
+  }), [searchTerm, limit, page, searchDescriptions, showLowStock, showSellable, showOnlyAreas]);
   
   const { assets, sharedOrgsCounts, loading, createAsset, updateAsset, refetch, fetchAssets } = useCombinedAssets(showRemovedItems, assetsQueryOptions);
 
@@ -239,6 +242,7 @@ export const CombinedAssetsContainer = () => {
         newUrl.searchParams.delete('search');
       }
       if (showLowStock) newUrl.searchParams.set('showLowStock', 'true'); else newUrl.searchParams.delete('showLowStock');
+      if (showSellable) newUrl.searchParams.set('sellable', 'true'); else newUrl.searchParams.delete('sellable');
       if (showRemovedItems) newUrl.searchParams.set('showRemoved', 'true'); else newUrl.searchParams.delete('showRemoved');
       if (searchDescriptions) newUrl.searchParams.set('searchDescriptions', 'true'); else newUrl.searchParams.delete('searchDescriptions');
       if (showOnlyStock) newUrl.searchParams.set('view', 'stock');
@@ -264,13 +268,14 @@ export const CombinedAssetsContainer = () => {
         limit,
         append: false,
         searchDescriptions,
-        showLowStock
+        showLowStock,
+        showSellable
       });
     }, 250);
     return () => {
       if (debounceTimerRef.current) window.clearTimeout(debounceTimerRef.current);
     };
-  }, [searchTerm, showRemovedItems, searchDescriptions, showLowStock, showOnlyAssets, showOnlyStock, showOnlyAreas, semanticResults.length]);
+  }, [searchTerm, showRemovedItems, searchDescriptions, showLowStock, showSellable, showOnlyAssets, showOnlyStock, showOnlyAreas, semanticResults.length]);
 
   // Look up selected asset from cache (check semantic results first, then regular assets)
   const selectedAsset = selectedAssetId 
@@ -710,6 +715,8 @@ export const CombinedAssetsContainer = () => {
         setSearchDescriptions={setSearchDescriptions}
         showLowStock={showLowStock}
         setShowLowStock={setShowLowStock}
+        showSellable={showSellable}
+        setShowSellable={setShowSellable}
         showOnlyAssets={showOnlyAssets}
         setShowOnlyAssets={setShowOnlyAssets}
         showOnlyStock={showOnlyStock}
@@ -749,7 +756,7 @@ export const CombinedAssetsContainer = () => {
           if (!loading) {
             const nextPage = page + 1;
             setPage(nextPage);
-            fetchAssets({ page: nextPage, limit, search: searchRef.current, append: true, searchDescriptions, showLowStock });
+            fetchAssets({ page: nextPage, limit, search: searchRef.current, append: true, searchDescriptions, showLowStock, showSellable });
           }
         }}
         hasMore={!loading && assets.length >= (page + 1) * limit}

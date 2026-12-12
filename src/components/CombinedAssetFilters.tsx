@@ -20,6 +20,8 @@ interface CombinedAssetFiltersProps {
   setSearchDescriptions: (show: boolean) => void;
   showLowStock: boolean;
   setShowLowStock: (show: boolean) => void;
+  showSellable: boolean;
+  setShowSellable: (show: boolean) => void;
   showOnlyAssets: boolean;
   setShowOnlyAssets: (show: boolean) => void;
   showOnlyStock: boolean;
@@ -42,6 +44,8 @@ export const CombinedAssetFilters = ({
   setSearchDescriptions,
   showLowStock,
   setShowLowStock,
+  showSellable,
+  setShowSellable,
   showOnlyAssets,
   setShowOnlyAssets,
   showOnlyStock,
@@ -66,6 +70,7 @@ export const CombinedAssetFilters = ({
 
   const activeFilterCount =
     (showLowStock ? 1 : 0) +
+    (showSellable ? 1 : 0) +
     (showOnlyAssets ? 1 : 0) +
     (showOnlyStock ? 1 : 0) +
     (showOnlyAreas ? 1 : 0) +
@@ -152,6 +157,26 @@ export const CombinedAssetFilters = ({
                   </TooltipTrigger>
                   <TooltipContent>
                     <p>Show only stock items below minimum quantity</p>
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+
+              <TooltipProvider>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <div className="flex items-center space-x-2">
+                      <Switch
+                        id="sellable"
+                        checked={showSellable}
+                        onCheckedChange={setShowSellable}
+                      />
+                      <Label htmlFor="sellable" className="text-sm">
+                        Sellable
+                      </Label>
+                    </div>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    <p>Show only stock items sold in the Sari Sari store</p>
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>

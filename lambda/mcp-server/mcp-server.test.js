@@ -660,6 +660,16 @@ describe('search_assets low_stock', () => {
     assert.strictEqual(result.total, 4);
   });
 
+  test('sellable lists only the primary org\'s sold parts, with description, price and photo', async () => {
+    rows = [{ asset_id: 'part-1', name: 'Chili Sauce', description: 'Small jars', cost_per_unit: '100', unit: 'pieces', current_quantity: '8', image_url: 'organizations/o/images/a.jpg', total: '1' }];
+    const client = await connect(['org-a', 'vendor-org']);
+    const result = JSON.parse((await client.callTool({ name: 'search_assets', arguments: { sellable: true } })).content[0].text);
+    assert.match(queries[0].sql, /organization_id = \$1 AND sellable = true/);
+    assert.deepStrictEqual(queries[0].params, ['org-a', null, 10, 0]);
+    assert.strictEqual(result.assets[0].description, 'Small jars');
+    assert.match(result.assets[0].photo, /^https?:\/\/.*organizations\/o\/images\/a\.jpg$/);
+  });
+
   test('a search without a query or low_stock is refused', async () => {
     const client = await connect(['org-a']);
     assert.strictEqual((await client.callTool({ name: 'search_assets', arguments: {} })).isError, true);

@@ -57,6 +57,7 @@ type AssetsQueryOptions = {
   page?: number;
   searchDescriptions?: boolean;
   showLowStock?: boolean;
+  showSellable?: boolean;
   skipPagination?: boolean;
 };
 
@@ -168,7 +169,7 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
 
   const { getUserName, getUserColor } = useUserNames([]);
 
-  const fetchAssets = async (fetchOptions?: { search?: string; page?: number; limit?: number; append?: boolean; searchDescriptions?: boolean; showLowStock?: boolean }) => {
+  const fetchAssets = async (fetchOptions?: { search?: string; page?: number; limit?: number; append?: boolean; searchDescriptions?: boolean; showLowStock?: boolean; showSellable?: boolean }) => {
     // Update current page for pagination
     if (fetchOptions?.page !== undefined) {
       setCurrentPage(fetchOptions.page);
@@ -286,6 +287,12 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
       filteredToolsData = [];
     }
 
+    // Apply sellable filter (parts sold in the Sari Sari store; tools are never sellable)
+    if (options?.showSellable) {
+      filteredPartsData = filteredPartsData.filter((part: any) => part.sellable === true);
+      filteredToolsData = [];
+    }
+
     // Apply search filter
     if (options?.search && options.search.trim()) {
       const searchTerm = options.search.trim().toLowerCase();
@@ -364,6 +371,7 @@ export const useCombinedAssets = (showRemovedItems: boolean = false, options?: A
     options?.search,
     options?.searchDescriptions,
     options?.showLowStock,
+    options?.showSellable,
     options?.limit,
     options?.page,
     options?.skipPagination,
