@@ -606,7 +606,7 @@ async function findExperiences(client, { orgIds, assetId, observationIds, action
   }
   const experiences = (await client.query(
     `SELECT e.id::text AS experience_id, e.entity_type AS type, e.entity_id::text AS asset_id,
-            COALESCE(t.name, p.name) AS asset, e.created_at, om.full_name AS written_by,
+            COALESCE(t.name, p.name) AS asset, e.created_at, e.closed_at, om.full_name AS written_by,
             COUNT(*) OVER () AS total
      FROM experiences e
      LEFT JOIN tools t ON e.entity_type = 'tool' AND t.id = e.entity_id
@@ -634,12 +634,13 @@ async function findExperiences(client, { orgIds, assetId, observationIds, action
   )).rows;
   return {
     total: Number(experiences[0].total),
-    experiences: experiences.map(({ total, created_at, type, asset_id, asset, ...e }) => {
+    experiences: experiences.map(({ total, created_at, closed_at, type, asset_id, asset, ...e }) => {
       const mine = components.filter((c) => c.experience_id === e.experience_id);
       return {
         ...e,
         asset: asset_id ? { asset_id, type, name: asset } : null,
         written_at_manila: formatManilaTime(created_at),
+        open: !closed_at,
         ...Object.fromEntries(Object.entries(LEGS).map(([type, leg]) => [leg, mine.filter((c) => c.component_type === type).map((c) => c.label)])),
       };
     }),
@@ -3833,7 +3834,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         const found = await withDbClient(async (client) => {
           const experience = (await client.query(
             `SELECT e.id::text AS id, e.entity_type AS type, e.entity_id::text AS asset_id, COALESCE(t.name, p.name) AS asset,
-                    e.created_at, e.metadata, om.full_name AS written_by
+                    e.created_at, e.closed_at, e.metadata, om.full_name AS written_by
              FROM experiences e
              LEFT JOIN tools t ON e.entity_type = 'tool' AND t.id = e.entity_id
              LEFT JOIN parts p ON e.entity_type = 'part' AND p.id = e.entity_id
@@ -3921,9 +3922,9 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         if (e.asset_id) addLinked(e.asset_id, e.type, e.asset, 'experience asset');
         for (const a of linkedAssets) addLinked(a.id, a.type, a.name, a.how);
         // The time it covers: from its first observation or completed action to
-        // its last, or to today while an action in it is still open.
+        // its last, or to today while a person has not closed it.
         const times = components.map((c) => c.captured_at || c.completed_at).filter(Boolean).map((t) => new Date(t));
-        const isOpen = components.some((c) => c.action_id && c.status !== 'completed');
+        const isOpen = !e.closed_at;
         const span = times.length === 0 ? null : {
           from: manilaDateString(new Date(Math.min(...times))),
           to: isOpen ? manilaDateString(new Date()) : manilaDateString(new Date(Math.max(...times))),
@@ -4120,10 +4121,11 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         experience_id: z.string(),
         ...LEG_INPUTS,
         action_claim_rewrites: z.record(z.string(), z.string().min(1)).optional().describe('action_id → the person\'s account of what that action did, for this experience'),
+        closed: z.boolean().optional().describe('true closes the experience, false reopens it. An experience stays open until a person decides it is done, however many outcomes it has had'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    async ({ experience_id, initial_state_ids, action_ids, final_state_ids, action_claim_rewrites, action_photos }) => {
+    async ({ experience_id, initial_state_ids, action_ids, final_state_ids, action_claim_rewrites, action_photos, closed }) => {
       console.log('update_experience called with:', JSON.stringify({ experience_id, initial_state_ids, action_ids, final_state_ids, rewrites: Object.keys(action_claim_rewrites || {}) }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (!canWrite) {
@@ -4132,8 +4134,8 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           isError: true,
         };
       }
-      if ([initial_state_ids, action_ids, final_state_ids, action_claim_rewrites, action_photos].every((v) => v === undefined)) {
-        return { content: [{ type: 'text', text: 'Give a leg, a claim rewrite or photos to change.' }], isError: true };
+      if ([initial_state_ids, action_ids, final_state_ids, action_claim_rewrites, action_photos, closed].every((v) => v === undefined)) {
+        return { content: [{ type: 'text', text: 'Give a leg, a claim rewrite, photos or closed to change.' }], isError: true };
       }
       try {
         const { experience, missing, notAttached, strayPhotos } = await withDbClient(async (client) => {
@@ -4173,6 +4175,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             ...(final_state_ids && { final_state_ids }),
             ...(action_claim_rewrites && { action_claim_edits: action_claim_rewrites }),
             ...(action_photos && { action_photo_inclusions: action_photos }),
+            ...(closed !== undefined && { closed }),
           },
         });
         console.log('update_experience: updated', experience.id);
@@ -4182,6 +4185,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             ...['initial_state_ids', 'action_ids', 'final_state_ids'].filter((k) => ({ initial_state_ids, action_ids, final_state_ids })[k]),
             ...(action_claim_rewrites ? ['action_claim_rewrites'] : []),
             ...(action_photos ? ['action_photos'] : []),
+            ...(closed !== undefined ? ['closed'] : []),
           ],
           link: `https://stargazer-farm.com/experiences/${experience.id}`,
         }, null, 2) }] };

@@ -281,7 +281,8 @@ exports.handler = async (event) => {
           e.entity_id,
           e.organization_id,
           e.created_by,
-          e.created_at
+          e.created_at,
+          e.closed_at
         FROM experiences e
         WHERE e.organization_id = $1
       `;
@@ -526,6 +527,7 @@ exports.handler = async (event) => {
         action_photo_inclusions,
         experience_perspective_id,
         llm_generation_config_id,
+        closed,
       } = body;
 
       // Singular forms fold into the plural ones so older callers keep working.
@@ -587,6 +589,14 @@ exports.handler = async (event) => {
         await diffLeg(client, 'initial_state', 'state_id', nextInitialStateIds);
         await diffLeg(client, 'final_state', 'state_id', nextFinalStateIds);
         await diffLeg(client, 'action', 'action_id', action_ids);
+
+        // Open until a person closes it; closing again keeps the first date.
+        if (typeof closed === 'boolean') {
+          await client.query(
+            `UPDATE experiences SET closed_at = CASE WHEN $1 THEN COALESCE(closed_at, NOW()) END WHERE id = $2`,
+            [closed, experienceId]
+          );
+        }
 
         // A person's edit of an action's CLAIM lands on the experience, never
         // on the action's own CLAIM perspective — that stays the AI baseline,

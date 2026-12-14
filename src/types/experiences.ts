@@ -14,7 +14,9 @@ export interface Experience {
   organization_id: string;
   created_by: string;
   created_at: string;
-  
+  /** When a person closed it; null while open. Independent of its actions. */
+  closed_at?: string | null;
+
   metadata?: {
     experience_perspective_id?: string;
     llm_generation_config_id?: string;
@@ -157,6 +159,8 @@ export interface UpdateExperienceRequest {
   action_claim_edits?: Record<string, string>;
   /** Linked photo_urls explicitly picked per action, keyed by action id. Merged into metadata. */
   action_photo_inclusions?: Record<string, string[]>;
+  /** true closes it, false reopens it; omitted leaves it as it is. */
+  closed?: boolean;
 
   /** Same as on CreateExperienceRequest — set once, never cleared by a save
    *  that omits it. */
