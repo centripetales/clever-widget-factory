@@ -316,9 +316,9 @@ const refuse = (text) => ({ content: [{ type: 'text', text }], isError: true });
 // an observation source outside them is listed by id only. With a limit: at
 // most that many, those in `first` ahead of those whose state is closest to the
 // `vectors`, then the most recently changed, each row giving the total.
-async function findPolicies(client, orgIds, { status, limit, first, vectors } = {}) {
+async function findPolicies(client, orgIds, { status, limit, first, vectors, assetIds } = {}) {
   const params = [orgIds, status || null];
-  if (limit) params.push(first || [], limit, vectors || []);
+  if (limit) params.push(first || [], limit, vectors || [], assetIds || []);
   return (await client.query(
     `SELECT p.id::text AS policy_id, p.title, p.description_text AS text, p.reasoning, p.status, o.name AS organization,
        p.state_id::text AS state_id, (SELECT ds.state_text FROM states ds WHERE ds.id = p.state_id) AS state,
@@ -332,11 +332,19 @@ async function findPolicies(client, orgIds, { status, limit, first, vectors } = 
         ) c ON true
         WHERE ps.policy_id = p.id AND ps.state_id IS NOT NULL) AS observations,
        ARRAY(SELECT ps.experience_id::text FROM policy_sources ps
-        WHERE ps.policy_id = p.id AND ps.experience_id IS NOT NULL ORDER BY ps.created_at, ps.id) AS experience_ids${limit ? `,
+        WHERE ps.policy_id = p.id AND ps.experience_id IS NOT NULL ORDER BY ps.created_at, ps.id) AS experience_ids,
+       (SELECT COALESCE(json_agg(json_build_object('asset_id', al.entity_id::text, 'type', al.entity_type, 'name', COALESCE(at.name, ap.name))
+                 ORDER BY COALESCE(at.name, ap.name)), '[]')
+        FROM state_links al
+        LEFT JOIN tools at ON al.entity_type = 'tool' AND at.id = al.entity_id
+        LEFT JOIN parts ap ON al.entity_type = 'part' AND ap.id = al.entity_id
+        WHERE al.state_id = p.state_id AND al.entity_type IN ('tool', 'part')) AS assets${limit ? `,
        COUNT(*) OVER () AS total` : ''}
      FROM policy p JOIN organizations o ON o.id = p.organization_id
      WHERE p.organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR p.status = $2)
      ORDER BY ${limit ? `(p.id::text = ANY($3::text[])) DESC,
+       EXISTS (SELECT 1 FROM state_links al WHERE al.state_id = p.state_id AND al.entity_type IN ('tool', 'part')
+         AND al.entity_id::text = ANY($6::text[])) DESC,
        (SELECT MAX(1 - (ue.embedding <=> v::vector)) FROM unified_embeddings ue, unnest($5::text[]) AS v
          WHERE ue.entity_type = 'state' AND ue.entity_id = p.state_id) DESC NULLS LAST,
        p.updated_at DESC LIMIT $4` : 'o.name, p.title'}`,
@@ -345,9 +353,10 @@ async function findPolicies(client, orgIds, { status, limit, first, vectors } = 
 }
 
 // A row of findPolicies, leaving out what it does not have.
-const describeFoundPolicy = ({ observations, experience_ids, reasoning, total, state_id, state, ...policy }) => ({
+const describeFoundPolicy = ({ observations, experience_ids, reasoning, total, state_id, state, assets, ...policy }) => ({
   ...policy,
   ...(state_id && { state_id, state }),
+  ...(assets?.length > 0 && { assets }),
   ...(reasoning && { reasoning }),
   ...(observations?.length > 0 && { observations: observations.map((o) => ({
     observation_id: o.observation_id,
@@ -545,6 +554,16 @@ const ENDED_AT = (startRef) => `LEFT JOIN LATERAL (
   WHERE e.entity_type = 'ends' AND e.entity_id = ${startRef}
   ORDER BY es.captured_at LIMIT 1
 ) ended ON true`;
+
+// What your organizations share out: a state linking the tool or part to
+// another organization, until a later observation ends it (an 'ends' link),
+// as the app's sharing does. $1 is the caller's organizations.
+const SHARES_FROM = `FROM states sh
+  JOIN state_links ent ON ent.state_id = sh.id AND ent.entity_type IN ('tool', 'part')
+  JOIN state_links tgt ON tgt.state_id = sh.id AND tgt.entity_type = 'organization'
+  JOIN organizations o ON o.id::text = tgt.entity_id::text
+  WHERE sh.organization_id = ANY($1::uuid[]) AND sh.organization_id::text <> tgt.entity_id::text
+    AND NOT EXISTS (SELECT 1 FROM state_links ended WHERE ended.entity_type = 'ends' AND ended.entity_id = sh.id)`;
 
 async function findMemberships(client, assetId, orgIds) {
   const parents = (await client.query(
@@ -1829,7 +1848,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         'to do and why), reasoning (the assumptions and estimates behind it, when shared), status (active, ' +
         'or deprecated for retired ones), whose it is, and its sources, the observations and experiences it ' +
         'rests on (get_experience opens an experience; get_observation_photos shows an observation\'s ' +
-        'photos). A policy is the usual choice in its state: action plans draw on it and may deviate from ' +
+        'photos), and the tools or parts its state is about, when it has any. A policy is the usual choice in its state: action plans draw on it and may deviate from ' +
         'it. Read them all and pick the relevant ones yourself. Show a person the text; give the reasoning ' +
         'when they ask or when today\'s situation may not match it. Reasoning often holds what is ' +
         'particular to this place: where it differs from what you know in general, say so and ask rather ' +
@@ -1863,7 +1882,8 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         'e.g. "Wash berries before freezing to prevent juice loss when washing." (longer only for steps ' +
         'that are needed, such as a recipe). reasoning holds the assumptions and estimates behind it: ' +
         'invite the person to share them, record what they share or a source you read, never a reason you ' +
-        'worked out, and leave it out if they have none to add. For another choice in a state a policy ' +
+        'worked out, and leave it out if they have none to add. When the state is about particular tools or ' +
+        'parts, give them as asset_ids, with a state for each, e.g. "Someone borrows the jackhammer". For another choice in a state a policy ' +
         'already has, give that state_id instead of state, so the two can be compared. Name a specific ' +
         'asset, person or date only if the rule is really about that one. A policy is how the organization ' +
         'works: it is active as soon as it is saved. Something still being tried, or how one particular ' +
@@ -1881,11 +1901,12 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         reasoning: z.string().optional().describe('The assumptions and estimates behind it, as the person shares them, e.g. what is particular to this place, or the practice and source it comes from; plain text'),
         observation_ids: z.array(z.string()).optional().describe('Observations the policy rests on'),
         experience_ids: z.array(z.string()).optional().describe('Experiences the policy rests on'),
+        asset_ids: z.array(z.string()).optional().describe('The tools or parts (search_assets) its state is about, e.g. the jackhammer for "Someone borrows the jackhammer"; the links belong to the state, so policies sharing it share them'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
-    async ({ title, state, state_id, text, reasoning, observation_ids, experience_ids }) => {
-      console.log('create_policy called with:', JSON.stringify({ title, state_id, observation_ids, experience_ids }));
+    async ({ title, state, state_id, text, reasoning, observation_ids, experience_ids, asset_ids }) => {
+      console.log('create_policy called with:', JSON.stringify({ title, state_id, observation_ids, experience_ids, asset_ids }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (!canWrite) {
         return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow creating policies.');
@@ -1895,6 +1916,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         const created = await createPolicy({ cognitoUserId, policy: {
           title, description_text: text, ...(state ? { state } : { state_id }), ...(reasoning && { reasoning }),
           ...(observation_ids && { observation_ids }), ...(experience_ids && { experience_ids }),
+          ...(asset_ids && { asset_ids }),
         } });
         console.log('create_policy: created', created.id);
         return { content: [{ type: 'text', text: JSON.stringify(describePolicy(created), null, 2) }] };
@@ -1914,7 +1936,8 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         'words for a state other policies share apply to this one only); state_id moves it to another ' +
         'policy\'s state. reasoning holds the assumptions and estimates behind it: record what the person ' +
         'shares or a source you read. observation_ids and experience_ids each replace that whole list of ' +
-        'sources, so start from the current ones (list_policies) when adding or removing one. Once action ' +
+        'sources, so start from the current ones (list_policies) when adding or removing one; asset_ids ' +
+        'does the same for the tools and parts its state is about, and those links belong to the state. Once action ' +
         'plans draw on a policy, change its text only to fix the wording: when the practice itself changes, ' +
         'create a new policy with the same state_id and set this one deprecated. A policy is retired that ' +
         'way, never deleted. Read the change back to the person and only call this once they say yes.',
@@ -1928,17 +1951,18 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         status: z.enum(['active', 'deprecated']).optional().describe('deprecated retires it; active brings it back'),
         observation_ids: z.array(z.string()).optional().describe('Every observation it rests on'),
         experience_ids: z.array(z.string()).optional().describe('Every experience it rests on'),
+        asset_ids: z.array(z.string()).optional().describe('Every tool or part its state is about (the whole list; the links belong to the state, so policies sharing it share them)'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    async ({ policy_id, title, state, state_id, text, reasoning, status, observation_ids, experience_ids }) => {
-      console.log('update_policy called with:', JSON.stringify({ policy_id, title, state_id, status, observation_ids, experience_ids }));
+    async ({ policy_id, title, state, state_id, text, reasoning, status, observation_ids, experience_ids, asset_ids }) => {
+      console.log('update_policy called with:', JSON.stringify({ policy_id, title, state_id, status, observation_ids, experience_ids, asset_ids }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (!canWrite) {
         return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow editing policies.');
       }
       if (state && state_id) return refuse('Give state or state_id, not both.');
-      const changes = Object.fromEntries(Object.entries({ title, state, state_id, description_text: text, reasoning, status, observation_ids, experience_ids })
+      const changes = Object.fromEntries(Object.entries({ title, state, state_id, description_text: text, reasoning, status, observation_ids, experience_ids, asset_ids })
         .filter(([, value]) => value !== undefined));
       if (Object.keys(changes).length === 0) return refuse('Nothing to change.');
       try {
@@ -2009,7 +2033,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           ].filter(Boolean))].slice(0, PLANNING.assets);
           const assets = await findPlanningAssets(client, wanted, accessibleOrgIds);
           const search = { orgIds: accessibleOrgIds, assets, searches: asked, vectors, actionId: action?.action_id || null };
-          const policies = await findPolicies(client, accessibleOrgIds, { status: 'active', limit: PLANNING.policies, first: action?.policyIds, vectors: stateVectors });
+          const policies = await findPolicies(client, accessibleOrgIds, { status: 'active', limit: PLANNING.policies, first: action?.policyIds, vectors: stateVectors, assetIds: wanted });
           const observations = await findPlanningObservations(client, search);
           const actions = await findPlanningActions(client, search);
           const observationIds = [...observations, ...(action?.observations || [])].map((o) => o.observation_id);
@@ -2689,21 +2713,46 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         'quantities, unit cost and supplier — use it to plan purchases. ' +
         'sellable lists the parts your own organization sells (not vendors\' parts), as the Sari Sari store shows them, ' +
         'with description, price, quantity and photo. ' +
+        'shared lists the tools and parts your organizations share with other organizations, with who each is shared with; get_asset also shows who one is shared with. ' +
         'To go through all the parts (or all the tools), or the low-stock or sellable parts, a page at a time, give type ' +
         '(or low_stock or sellable) with page: 1, then 2, and so on until has_more is false; query then narrows by name. ' +
         'Pages are in name order and hold limit assets (default 10, up to 100).',
       inputSchema: {
-        query: z.string().min(1).optional().describe('Name or topic, e.g. "azolla pond" or "inverter". Required unless low_stock or type; with those it narrows by name.'),
+        query: z.string().min(1).optional().describe('Name, serial number (tools) or topic, e.g. "azolla pond" or "inverter". Required unless low_stock or type; with those it narrows by name.'),
         low_stock: z.boolean().optional().describe('Only parts below their minimum quantity'),
         sellable: z.boolean().optional().describe('Only parts your own organization sells, with description, price, quantity and photo'),
+        shared: z.boolean().optional().describe('Only tools and parts your organizations share with other organizations, with who each is shared with'),
         type: z.enum(['tool', 'part']).optional().describe('List every tool, or every part, in name order, a page at a time (give page)'),
         page: z.number().int().min(1).optional().describe('Which page, from 1, with type or low_stock; the answer says has_more'),
         limit: z.number().int().min(1).max(100).optional().describe('Max results (the page size), default 10 (100 with low_stock)'),
       },
     },
-    async ({ query, low_stock, sellable, type, page, limit }) => {
-      console.log('search_assets called with:', JSON.stringify({ query, low_stock, sellable, type, page, limit }));
+    async ({ query, low_stock, sellable, shared, type, page, limit }) => {
+      console.log('search_assets called with:', JSON.stringify({ query, low_stock, sellable, shared, type, page, limit }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
+      if (shared) {
+        const size = limit || DEFAULT_LIMIT;
+        try {
+          const rows = await withDbClient(async (client) => (await client.query(
+            `SELECT ent.entity_type AS type, ent.entity_id::text AS asset_id, COALESCE(t.name, p.name) AS name, COALESCE(t.category, p.category) AS category,
+                    json_agg(json_build_object('organization', o.name, 'note', sh.state_text, 'shared_at', sh.captured_at) ORDER BY sh.captured_at) AS shared_with,
+                    COUNT(*) OVER() AS total
+             ${SHARES_FROM.replace('WHERE', `LEFT JOIN tools t ON ent.entity_type = 'tool' AND t.id::text = ent.entity_id::text AND t.status::text <> 'removed'
+             LEFT JOIN parts p ON ent.entity_type = 'part' AND p.id::text = ent.entity_id::text AND p.removed_at IS NULL
+             WHERE COALESCE(t.id, p.id) IS NOT NULL AND ($2::text IS NULL OR COALESCE(t.name, p.name) ILIKE '%' || $2 || '%') AND`)}
+             GROUP BY ent.entity_type, ent.entity_id, t.name, p.name, t.category, p.category
+             ORDER BY name, asset_id LIMIT $3 OFFSET $4`,
+            [accessibleOrgIds, query || null, size, ((page || 1) - 1) * size]
+          )).rows);
+          console.log(`search_assets shared page ${page || 1}: -> ${rows.length}`);
+          if (rows.length === 0) return { content: [{ type: 'text', text: (page || 1) > 1 ? 'No more assets on this page.' : 'Nothing is shared.' }] };
+          return { content: [{ type: 'text', text: JSON.stringify(pageOf(rows.map(({ total, shared_with, ...r }) => ({
+            ...r, shared_with: shared_with.map((x) => ({ ...x, shared_at: formatManilaTime(x.shared_at) })),
+          })), rows[0].total, page || 1, size, 'assets'), null, 2) }] };
+        } catch (err) {
+          return { content: [{ type: 'text', text: `Error listing shared assets: ${err.message}` }], isError: true };
+        }
+      }
       if (sellable) {
         const size = limit || DEFAULT_LIMIT;
         try {
@@ -2753,7 +2802,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
                  FROM parts WHERE removed_at IS NULL AND organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
                  ORDER BY name, id LIMIT $3 OFFSET $4`
               : `SELECT id::text AS asset_id, name, category, status::text AS status, COUNT(*) OVER() AS total
-                 FROM tools WHERE organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
+                 FROM tools WHERE organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%' OR serial_number ILIKE '%' || $2 || '%')
                  ORDER BY name, id LIMIT $3 OFFSET $4`,
             [accessibleOrgIds, query || null, size, ((page || 1) - 1) * size]
           )).rows);
@@ -2771,7 +2820,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           // Name matches first, then the closest by meaning.
           const byName = (await client.query(
             `SELECT 'tool' AS type, id::text AS id, name, category, status::text AS status FROM tools
-               WHERE organization_id = ANY($1::uuid[]) AND name ILIKE '%' || $2 || '%'
+               WHERE organization_id = ANY($1::uuid[]) AND (name ILIKE '%' || $2 || '%' OR serial_number ILIKE '%' || $2 || '%')
              UNION ALL
              SELECT 'part', id::text, name, category, NULL::text FROM parts
                WHERE removed_at IS NULL AND organization_id = ANY($1::uuid[]) AND name ILIKE '%' || $2 || '%'
@@ -2952,6 +3001,11 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             [asset_id, accessibleOrgIds]
           )).rows[0];
           if (!asset) return null;
+          const shares = (await client.query(
+            `SELECT o.name AS organization, sh.state_text AS note, sh.captured_at AS shared_at ${SHARES_FROM} AND ent.entity_id::text = $2
+             ORDER BY sh.captured_at`,
+            [accessibleOrgIds, asset_id]
+          )).rows;
           const memberships = await findMemberships(client, asset_id, accessibleOrgIds);
           // Its own observations and those of everything it is made of, at
           // any depth, from while each was part of it, each once, labelled
@@ -2978,12 +3032,22 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
              WHERE sl.entity_type IN ('tool', 'part')
                AND s.organization_id = ANY($2::uuid[])
                AND COALESCE(s.state_text, '') NOT LIKE '{"type":"positive_sum.%'
+               AND ${NOT_A_POLICY_STATE('s')}
              GROUP BY s.id, c.claim, om.full_name
              ORDER BY s.captured_at DESC
              LIMIT 5`,
             [asset_id, accessibleOrgIds]
           )).rows;
           const metrics = await findEntityMetrics(client, [{ entity_type: asset.type, entity_id: asset_id }], accessibleOrgIds);
+          // The active policies whose state is about this asset
+          const policies = (await client.query(
+            `SELECT p.id::text AS policy_id, p.title, p.description_text AS text, ds.state_text AS state
+             FROM state_links al JOIN policy p ON p.state_id = al.state_id JOIN states ds ON ds.id = p.state_id
+             WHERE al.entity_type IN ('tool', 'part') AND al.entity_id::text = $1
+               AND p.organization_id = ANY($2::uuid[]) AND p.status = 'active'
+             ORDER BY p.title`,
+            [asset_id, accessibleOrgIds]
+          )).rows;
           if (asset.type === 'part') {
             const stockChanges = (await client.query(
               `SELECT ph.quantity_change, ph.new_quantity, ph.change_reason, ph.changed_at, COALESCE(om.full_name, ph.changed_by::text) AS changed_by
@@ -2995,7 +3059,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
               [asset_id]
             )).rows;
             const experiences = await findExperiences(client, { orgIds: accessibleOrgIds, assetId: asset_id, limit: 3 });
-            return { asset, observations, stockChanges, metrics, memberships, experiences };
+            return { asset, observations, stockChanges, metrics, memberships, experiences, shares, policies };
           }
           const actions = (await client.query(
             `SELECT a.id::text AS action_id, a.title, a.status, a.updated_at
@@ -3015,10 +3079,10 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             [asset_id]
           )).rows;
           const experiences = await findExperiences(client, { orgIds: accessibleOrgIds, assetId: asset_id, limit: 3 });
-          return { asset, observations, actions, edits, metrics, memberships, experiences };
+          return { asset, observations, actions, edits, metrics, memberships, experiences, shares, policies };
         });
         if (!found) return NOT_AN_ASSET(asset_id);
-        const { asset, observations, stockChanges, actions, edits, metrics, memberships: ms, experiences } = found;
+        const { asset, observations, stockChanges, actions, edits, metrics, memberships: ms, experiences, shares, policies } = found;
         const f = asset.fields;
         const keys = asset.type === 'tool'
           ? ['name', 'category', 'description', 'serial_number', 'status', 'storage_location', 'actual_location', 'last_maintenance', 'manual_url']
@@ -3036,6 +3100,8 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           ...(f.image_url && { photo: photoUrl(f.image_url) }),
           ...(f.created_at && { created_at_manila: formatManilaTime(f.created_at) }),
           link: ASSET_LINK(asset_id),
+          ...(shares.length > 0 && { shared_with: shares.map((x) => ({ ...x, shared_at: formatManilaTime(x.shared_at) })) }),
+          ...(policies.length > 0 && { policies }),
           ...(ms.partOf.length > 0 && { part_of: ms.partOf }),
           ...(ms.formerlyPartOf.length > 0 && { formerly_part_of: ms.formerlyPartOf }),
           ...(ms.components.length > 0 && { components: ms.components }),

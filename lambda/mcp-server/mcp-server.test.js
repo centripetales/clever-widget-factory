@@ -670,6 +670,18 @@ describe('search_assets low_stock', () => {
     assert.match(result.assets[0].photo, /^https?:\/\/.*organizations\/o\/images\/a\.jpg$/);
   });
 
+  test('shared lists what your orgs share out, and with whom', async () => {
+    rows = [{ type: 'tool', asset_id: 'tool-1', name: 'Fruit Picker', category: null, total: '1',
+      shared_with: [{ organization: 'Local Group', note: 'For the harvest', shared_at: '2026-11-03T00:00:00Z' }] }];
+    const client = await connect(['org-a']);
+    const result = JSON.parse((await client.callTool({ name: 'search_assets', arguments: { shared: true } })).content[0].text);
+    assert.match(queries[0].sql, /sh\.organization_id = ANY\(\$1::uuid\[\]\)/);
+    assert.match(queries[0].sql, /'ends'/);
+    assert.deepStrictEqual(queries[0].params, [['org-a'], null, 10, 0]);
+    assert.strictEqual(result.assets[0].name, 'Fruit Picker');
+    assert.strictEqual(result.assets[0].shared_with[0].organization, 'Local Group');
+  });
+
   test('a search without a query or low_stock is refused', async () => {
     const client = await connect(['org-a']);
     assert.strictEqual((await client.callTool({ name: 'search_assets', arguments: {} })).isError, true);
@@ -1212,6 +1224,28 @@ describe('get_asset', () => {
     assert.strictEqual(reply.recent_observations[0].claim, 'Fan is loud');
     assert.strictEqual('text_start' in reply.recent_observations[0], false);
     assert.strictEqual(reply.recent_observations[1].text_start, 'Checked wiring');
+  });
+
+  test('a tool shows who it is shared with', async () => {
+    rows = (sql) => {
+      if (sql.includes('FROM tools t')) return [{ type: 'tool', fields: { name: 'Fruit Picker' } }];
+      if (sql.includes('FROM states sh')) return [{ organization: 'Local Group', note: 'For the harvest', shared_at: '2026-11-03T00:00:00Z' }];
+      return [];
+    };
+    const client = await connect(['org-a']);
+    const reply = JSON.parse((await client.callTool({ name: 'get_asset', arguments: { asset_id: 'tool-1' } })).content[0].text);
+    const share = queries.find((q) => q.sql.includes('FROM states sh'));
+    assert.deepStrictEqual(share.params, [['org-a'], 'tool-1']);
+    assert.match(share.sql, /'ends'/);
+    assert.strictEqual(reply.shared_with[0].organization, 'Local Group');
+    assert.strictEqual(reply.shared_with[0].note, 'For the harvest');
+  });
+
+  test('an asset that is not shared has no shared_with', async () => {
+    rows = (sql) => (sql.includes('FROM tools t') ? [{ type: 'tool', fields: { name: 'Axe' } }] : []);
+    const client = await connect(['org-a']);
+    const reply = JSON.parse((await client.callTool({ name: 'get_asset', arguments: { asset_id: 'tool-2' } })).content[0].text);
+    assert.strictEqual('shared_with' in reply, false);
   });
 
   test('a part shows quantities and recent stock changes', async () => {
@@ -2279,6 +2313,15 @@ describe('policies', () => {
     assert.deepStrictEqual(update.event.pathParameters, { id: 'policy-1' });
     assert.strictEqual(update.event.headers['X-Organization-Id'], 'org-b');
     assert.deepStrictEqual(JSON.parse(update.event.body), { status: 'deprecated', experience_ids: [] });
+  });
+
+  test('create_policy and update_policy pass the assets the state is about to the policies service', async () => {
+    const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+    await client.callTool({ name: 'create_policy', arguments: { title: 'Jackhammer', state: 'Someone borrows the jackhammer', text: 'Check the gear oil.', asset_ids: ['tool-1'] } });
+    assert.deepStrictEqual(JSON.parse(invocations[0].event.body).asset_ids, ['tool-1']);
+    rows = [{ organization_id: 'org-a' }];
+    await client.callTool({ name: 'update_policy', arguments: { policy_id: 'policy-1', asset_ids: [] } });
+    assert.deepStrictEqual(JSON.parse(invocations[1].event.body), { asset_ids: [] });
   });
 
   test('update_policy leaves alone a policy outside the caller orgs', async () => {

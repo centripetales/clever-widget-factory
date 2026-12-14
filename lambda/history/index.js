@@ -265,6 +265,7 @@ exports.handler = async (event) => {
           LIMIT 1
         ) om ON true
         WHERE sl.entity_type = 'tool' AND sl.entity_id::text = '${escapeLiteral(toolId)}'
+          AND NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = s.id)
           -- A state that an experience uses as its initial or final state
           -- is shown in the Experiences tab; History is the observation
           -- feed, so showing it here too duplicated its photos.
@@ -502,6 +503,7 @@ exports.handler = async (event) => {
           LIMIT 1
         ) om ON true
         WHERE sl.entity_type = 'part' AND sl.entity_id::text = '${escapeLiteral(partId)}'
+          AND NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = s.id)
           -- See the matching comment in the tool observationsSql above —
           -- no longer excluded just for having an action link.
         ORDER BY s.captured_at DESC

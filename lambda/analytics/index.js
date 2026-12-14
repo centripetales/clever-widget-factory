@@ -87,6 +87,7 @@ exports.handler = async (event) => {
           )
           AND s.created_at >= $2::timestamp
           AND s.created_at <= $3::timestamp
+          AND NOT EXISTS (SELECT 1 FROM policy sp WHERE sp.state_id = s.id)
           ${userFilter}
         ORDER BY s.created_at
       `;

@@ -31,13 +31,13 @@ import {
   Bot,
   Handshake,
   Link,
-  CheckCircle2
+  MoreVertical
 } from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { generateObservationUrl, copyToClipboard } from '@/lib/urlUtils';
 import { getThumbnailUrl } from '@/lib/imageUtils';
 import { SharedOrgSelector } from '@/components/SharedOrgSelector';
 import { useSharedOrgs } from '@/hooks/useSharedOrgs';
-import { PrismIcon } from '@/components/icons/PrismIcon';
 import { ShareConfigurationDialog } from '@/components/ShareConfigurationDialog';
 export default function ObservationsList() {
   const navigate = useNavigate();
@@ -85,21 +85,14 @@ export default function ObservationsList() {
     }, 2000);
   }, []);
 
-  // Copy link state/callback
-  const [linkCopiedMap, setLinkCopiedMap] = useState<Record<string, boolean>>({});
-
   const handleCopyLink = useCallback(async (stateId: string) => {
     const url = generateObservationUrl(stateId);
     const success = await copyToClipboard(url);
     if (success) {
-      setLinkCopiedMap(prev => ({ ...prev, [stateId]: true }));
       toast({
         title: "Link copied!",
         description: "Observation link has been copied to your clipboard",
       });
-      setTimeout(() => {
-        setLinkCopiedMap(prev => ({ ...prev, [stateId]: false }));
-      }, 2000);
     } else {
       toast({
         title: "Could not copy automatically",
@@ -424,8 +417,8 @@ export default function ObservationsList() {
                     : ''
                 }`}
               >
-                <CardHeader className="pb-3 flex flex-row items-start justify-between gap-4">
-                  <div className="space-y-1.5 w-full">
+                <CardHeader className="flex flex-row items-start justify-between gap-2 space-y-0 p-4 pb-3 sm:p-6 sm:pb-3">
+                  <div className="space-y-1.5 flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-foreground text-sm">
                         {obs.captured_by_name || 'Anonymous User'}
@@ -591,91 +584,53 @@ export default function ObservationsList() {
                   </div>
                 </div>
 
-                  {/* Actions Dropdown / buttons */}
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleCopyLink(obs.id)}
-                      className={`h-8 w-8 p-0 ${linkCopiedMap[obs.id] ? 'border-green-500 border-2' : ''}`}
-                      title="Copy observation link"
-                    >
-                      {linkCopiedMap[obs.id] ? (
-                        <CheckCircle2 className="h-4 w-4 text-green-600" />
-                      ) : (
-                        <Link className="h-4 w-4" />
-                      )}
-                    </Button>
-
+                  {/* Edit button, then the remaining actions in a menu */}
+                  <div className="flex items-center gap-1 shrink-0">
                     {!obs.is_shared_inbound && (
                       <Button
                         variant="outline"
-                        size="sm"
-                        onClick={() => setSharing({ id: obs.id, text: obs.observation_text || '' })}
-                        className={`h-8 w-8 p-0 transition-colors duration-200 ${obs.shared_with_partners
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-400 dark:border-emerald-900/50'
-                            : 'hover:text-emerald-600 hover:bg-emerald-50'
-                          }`}
-                        title="Share with other organizations"
-                      >
-                        <Handshake className="h-4 w-4" />
-                      </Button>
-                    )}
-
-                    {!obs.is_shared_inbound && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => {
-                          const photoLines = obs.photos
-                            ?.map((p: any) => {
-                              const desc = p.photo_description || p.transcription?.replace(/^\[photo_analysis\]\s*/, '') || 'Photo';
-                              return p.photo_url ? `![${desc}](${p.photo_url})` : desc;
-                            })
-                            .filter(Boolean)
-                            .join('\n') || '';
-                          const context = {
-                            entityId: obs.id,
-                            entityType: 'observation' as any,
-                            entityName: `Observation from ${new Date(obs.captured_at).toLocaleDateString()}`,
-                            policy: obs.observation_text || '',
-                            implementation: photoLines,
-                          };
-                          window.dispatchEvent(new CustomEvent('open-maxwell', { detail: { context } }));
-                        }}
-                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                        title="Ask Maxwell about this observation"
-                      >
-                        <PrismIcon size={16} />
-                      </Button>
-                    )}
-
-                    {!obs.is_shared_inbound && (
-                      <Button
-                        variant="ghost"
                         size="icon"
                         onClick={() => navigate(`/observations/edit/${obs.id}`)}
-                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
                         title="Edit observation"
+                        aria-label="Edit observation"
                       >
                         <Edit2 className="h-4 w-4" />
                       </Button>
                     )}
-                    {!obs.is_shared_inbound && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        disabled={isDeleting}
-                        onClick={() => handleDelete(obs.id)}
-                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    )}
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="icon" title="More actions" aria-label="More actions">
+                          <MoreVertical className="h-4 w-4" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem className="gap-2 py-2.5" onSelect={() => handleCopyLink(obs.id)}>
+                          <Link className="h-4 w-4" /> Copy link
+                        </DropdownMenuItem>
+                        {!obs.is_shared_inbound && (
+                          <>
+                            <DropdownMenuItem
+                              className="gap-2 py-2.5"
+                              onSelect={() => setSharing({ id: obs.id, text: obs.observation_text || '' })}
+                            >
+                              <Handshake className="h-4 w-4" /> Share
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              className="gap-2 py-2.5 text-destructive focus:text-destructive"
+                              disabled={isDeleting}
+                              onSelect={() => handleDelete(obs.id)}
+                            >
+                              <Trash2 className="h-4 w-4" /> Delete
+                            </DropdownMenuItem>
+                          </>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
                 </CardHeader>
 
-                <CardContent className="space-y-3">
+                <CardContent className="space-y-3 p-4 pt-0 sm:p-6 sm:pt-0">
                   <p className="text-sm text-foreground/90 whitespace-pre-wrap leading-relaxed">
                     {obs.observation_text || 
                       obs.photos?.find((p: any) => p.photo_description?.trim())?.photo_description || 
