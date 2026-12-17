@@ -9,7 +9,7 @@ import {
   createExperience, updateExperience, deleteExperience,
   createModel, linkModel, createMetric, createEntityMetric, deleteObservation, deleteMetric, updateMetric, createFinancialRecord, updateFinancialRecord, deleteFinancialRecord,
   findSimilarOrganizations, createOrganization, inviteUser, saveFinancialRecordPurchases, getTransactionAction, createTransactionAction,
-  createPolicy, updatePolicy, setActionPolicies,
+  createPolicy, updatePolicy, setActionPolicies, createOffer, shareOffer, withdrawOffer,
 } from './actions.js';
 import { simulate, summarize, expectedPath, expectedOn, compareReadings } from './expectations.js';
 
@@ -3629,6 +3629,140 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
     deletePartsHandler({ batch: true })
+  );
+
+  server.registerTool(
+    'list_offers',
+    {
+      title: 'List offers',
+      description:
+        'The tools and parts your organizations offer for sale or for rent: price (per day for a rental), ' +
+        'description, and the organizations each is shared with. Give asset_id (search_assets) for one asset\'s ' +
+        'offers. Withdrawn offers are not listed.',
+      inputSchema: {
+        asset_id: z.string().optional().describe('Only offers on this tool or part'),
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    },
+    async ({ asset_id }) => {
+      console.log('list_offers called with:', JSON.stringify({ asset_id }));
+      if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
+      try {
+        const offers = await withDbClient(async (client) => (await client.query(
+          `SELECT s.id::text AS offer_id, o.kind, o.price::float AS price_php, s.state_text AS description,
+                  l.entity_type AS asset_type, l.entity_id::text AS asset_id, COALESCE(t.name, p.name) AS asset_name,
+                  COALESCE((SELECT array_agg(org.name ORDER BY org.name)
+                              FROM state_links sh
+                              JOIN state_links so ON so.state_id = sh.state_id AND so.entity_type = 'organization'
+                              JOIN organizations org ON org.id::text = so.entity_id::text
+                             WHERE sh.entity_type = 'state' AND sh.entity_id = s.id
+                               AND NOT EXISTS (SELECT 1 FROM state_links e WHERE e.entity_type = 'ends' AND e.entity_id = sh.state_id)), '{}') AS shared_with
+             FROM states s
+             JOIN offers o ON o.state_id = s.id
+             JOIN state_links l ON l.state_id = s.id AND l.entity_type IN ('tool', 'part')
+             LEFT JOIN tools t ON l.entity_type = 'tool' AND t.id = l.entity_id
+             LEFT JOIN parts p ON l.entity_type = 'part' AND p.id = l.entity_id
+            WHERE s.organization_id = ANY($1::uuid[])
+              AND ($2::text IS NULL OR l.entity_id::text = $2)
+              AND NOT EXISTS (SELECT 1 FROM state_links e WHERE e.entity_type = 'ends' AND e.entity_id = s.id)
+            ORDER BY s.captured_at DESC`,
+          [accessibleOrgIds, asset_id ?? null]
+        )).rows);
+        console.log(`list_offers: -> ${offers.length} offers`);
+        if (offers.length === 0) return { content: [{ type: 'text', text: 'No offers.' }] };
+        return { content: [{ type: 'text', text: JSON.stringify(offers, null, 2) }] };
+      } catch (err) {
+        console.log('list_offers failed:', err.message);
+        return refuse(`Could not list the offers: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
+    'create_offer',
+    {
+      title: 'Offer a tool or part',
+      description:
+        'Offer a tool or part for sale or for rent. The description is saved as an observation on the asset ' +
+        '(so it is searched like any other), with the price. visible_to names the organizations that see it in ' +
+        'the store, e.g. ["Public"] for anyone or ["Lesters parents"]: everyone in a named organization sees ' +
+        'it, and organizations that are members of it too. Offering is separate from sharing the asset\'s ' +
+        'history: this shows only the price and description. Find the asset with search_assets. To change an ' +
+        'offer, withdraw_offer it and create the new one. Read the asset, kind, price, description and ' +
+        'organizations back to the person and only call this once they say yes.',
+      inputSchema: {
+        asset_id: z.string().describe('The tool or part\'s asset_id'),
+        kind: z.enum(['sale', 'rental']).describe('sale: a price to buy it; rental: a price per day to borrow it'),
+        price_php: z.number().min(0).describe('The price in pesos (per day for a rental)'),
+        description: z.string().optional().describe('What it is and its condition, in the person\'s words; this is what people search'),
+        visible_to: z.array(z.string()).min(1).describe('Names of the organizations that see the offer, e.g. "Public"'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    async ({ asset_id, kind, price_php, description, visible_to }) => {
+      console.log('create_offer called with:', JSON.stringify({ asset_id, kind, price_php, visible_to }));
+      if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
+      if (!canWrite) {
+        return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow creating offers.');
+      }
+      try {
+        const { asset, orgs } = await withDbClient(async (client) => ({
+          asset: (await client.query(
+            `SELECT 'tool' AS type, id::text AS id, name FROM tools WHERE id::text = $1 AND organization_id = ANY($2::uuid[])
+             UNION ALL
+             SELECT 'part', id::text, name FROM parts WHERE removed_at IS NULL AND id::text = $1 AND organization_id = ANY($2::uuid[])`,
+            [asset_id, accessibleOrgIds]
+          )).rows[0],
+          orgs: (await client.query(
+            `SELECT id::text AS id, name FROM organizations WHERE is_active IS NOT FALSE AND lower(name) = ANY($1::text[])`,
+            [visible_to.map((n) => n.trim().toLowerCase())]
+          )).rows,
+        }));
+        if (!asset) return refuse(`No tool or part ${asset_id} in your organizations. Find it with search_assets.`);
+        const unknown = visible_to.filter((n) => !orgs.some((o) => o.name.toLowerCase() === n.trim().toLowerCase()));
+        if (unknown.length > 0) return refuse(`No organization named: ${unknown.join(', ')}. Nothing was saved.`);
+        const twice = orgs.filter((o, i) => orgs.some((x, j) => j !== i && x.name.toLowerCase() === o.name.toLowerCase())).map((o) => o.name);
+        if (twice.length > 0) return refuse(`More than one organization is named ${[...new Set(twice)].join(', ')}, so it is unclear which one. Nothing was saved.`);
+
+        const created = await createOffer({ cognitoUserId, offer: { entity_type: asset.type, entity_id: asset.id, kind, price: price_php, description: description ?? '' } });
+        for (const org of orgs) await shareOffer({ cognitoUserId, offerId: created.state_id, organizationId: org.id, organizationName: org.name });
+        console.log('create_offer: created', created.state_id);
+        return { content: [{ type: 'text', text: JSON.stringify({
+          offer_id: created.state_id, asset: asset.name, kind, price_php, visible_to: orgs.map((o) => o.name),
+        }, null, 2) }] };
+      } catch (err) {
+        console.log('create_offer failed:', err.message);
+        return refuse(`Could not create the offer: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
+    'withdraw_offer',
+    {
+      title: 'Withdraw an offer',
+      description:
+        'Withdraw an offer of a tool or part (find it with list_offers). It stops showing in the store and is ' +
+        'kept as history. To change an offer, withdraw it and create the new one. Confirm with the person first.',
+      inputSchema: {
+        offer_id: z.string().describe('The offer_id from list_offers'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    },
+    async ({ offer_id }) => {
+      console.log('withdraw_offer called with:', JSON.stringify({ offer_id }));
+      if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
+      if (!canWrite) {
+        return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow withdrawing offers.');
+      }
+      try {
+        await withdrawOffer({ cognitoUserId, offerId: offer_id });
+        return { content: [{ type: 'text', text: JSON.stringify({ withdrawn: true, offer_id }, null, 2) }] };
+      } catch (err) {
+        console.log('withdraw_offer failed:', err.message);
+        return refuse(`Could not withdraw the offer: ${err.message}`);
+      }
+    }
   );
 
   server.registerTool(

@@ -13,8 +13,10 @@ import { useOrganizations } from '@/hooks/useOrganizations';
 import { useOrganization } from '@/hooks/useOrganization';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
+import { Input } from '@/components/ui/input';
 import { useSharedStatus, type ShareEntityType } from '@/hooks/useSharedStatus';
 import { useSaveShares } from '@/hooks/useSaveShares';
+import { OfferDialog } from '@/components/OfferDialog';
 
 interface ShareConfigurationDialogProps {
   open: boolean;
@@ -45,11 +47,14 @@ export function ShareConfigurationDialog({
 
   const [selectedOrgs, setSelectedOrgs] = useState<Set<string>>(new Set());
   const [note, setNote] = useState('');
+  const [search, setSearch] = useState('');
+  const [offering, setOffering] = useState(false);
 
   // Start from what it is shared with now, each time the dialog opens or that changes.
   const current = JSON.stringify(shares.map(s => [s.target_org_id, s.note || '']));
   useEffect(() => {
     if (!open) return;
+    setSearch('');
     const saved = JSON.parse(current) as [string, string][];
     setSelectedOrgs(new Set(saved.map(([orgId]) => orgId)));
     setNote(saved[0]?.[1] ?? '');
@@ -92,13 +97,18 @@ export function ShareConfigurationDialog({
         <div className="grid gap-6 py-4">
           <div className="space-y-3">
             <Label>Organizations</Label>
+            <Input
+              placeholder="Search organizations"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
             {loading ? (
               <div className="text-sm text-slate-500">Loading...</div>
             ) : organizations.length === 0 ? (
               <div className="text-sm text-slate-500">No other organizations found.</div>
             ) : (
               <div className="grid gap-2 max-h-48 overflow-y-auto pr-2">
-                {organizations.map((org) => (
+                {organizations.filter(o => o.name.toLowerCase().includes(search.trim().toLowerCase())).map((org) => (
                   <div
                     key={org.id}
                     className="flex items-center space-x-2 border rounded-md p-3 hover:bg-slate-50 transition-colors dark:border-slate-800 dark:hover:bg-slate-800/50"
@@ -131,6 +141,11 @@ export function ShareConfigurationDialog({
         </div>
 
         <DialogFooter>
+          {(entityType === 'tool' || entityType === 'part') && (
+            <Button variant="outline" className="sm:mr-auto" onClick={() => setOffering(true)}>
+              Sell or rent…
+            </Button>
+          )}
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSubmitting}>
             Cancel
           </Button>
@@ -143,6 +158,9 @@ export function ShareConfigurationDialog({
           </Button>
         </DialogFooter>
       </DialogContent>
+      {(entityType === 'tool' || entityType === 'part') && (
+        <OfferDialog open={offering} onOpenChange={setOffering} entityId={entityId} entityType={entityType} entityName={entityName} />
+      )}
     </Dialog>
   );
 }

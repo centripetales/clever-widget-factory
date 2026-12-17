@@ -33,6 +33,8 @@ interface ProductInfo {
   unit?: string;
   current_quantity?: number;
   image_url?: string;
+  rentalPrice?: number;
+  rentalText?: string;
 }
 
 interface Part {
@@ -45,6 +47,8 @@ interface Part {
   unit: string | null;
   sellable: boolean;
   image_url: string | null;
+  rental_price?: number | null;
+  rental_text?: string | null;
   created_at?: string;
 }
 
@@ -217,7 +221,9 @@ export default function SariSariChat() {
       availability: getAvailability(part),
       description: part.description || undefined,
       unit: part.unit || undefined,
-      current_quantity: part.current_quantity
+      current_quantity: part.current_quantity,
+      rentalPrice: part.rental_price ?? undefined,
+      rentalText: part.rental_text ?? undefined
     };
   };
 
@@ -551,15 +557,25 @@ export default function SariSariChat() {
                                 )}
                               </div>
                               <div className="p-3 pt-2 pb-2">
-                                <span className="text-xs text-muted-foreground">
-                                  ₱{product.price.toFixed(2)}{product.unit ? `/${product.unit}` : ''}
-                                </span>
+                                {(product.price > 0 || product.rentalPrice === undefined) && (
+                                  <span className="text-xs text-muted-foreground">
+                                    ₱{product.price.toFixed(2)}{product.unit ? `/${product.unit}` : ''}
+                                  </span>
+                                )}
+                                {product.rentalPrice !== undefined && (
+                                  <span className="text-xs text-muted-foreground block">
+                                    Rent ₱{product.rentalPrice.toFixed(2)}/day
+                                  </span>
+                                )}
                               </div>
                               {isExpanded && (
                                 <div className="px-3 pb-3 border-t">
                                   <p className="text-xs text-muted-foreground mt-2 mb-3">
                                     {product.description}
                                   </p>
+                                  {product.rentalText && (
+                                    <p className="text-xs text-muted-foreground mb-3">{product.rentalText}</p>
+                                  )}
                                   <InventoryHistoryDialog partId={product.id} partName={product.name} observationsOnly>
                                     <Button size="sm" variant="outline" className="w-full h-7 text-xs" onClick={(e) => e.stopPropagation()}>
                                       <History className="h-3 w-3 mr-1" />

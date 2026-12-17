@@ -1,9 +1,10 @@
 const { randomUUID } = require('crypto');
 const { SQSClient, SendMessageCommand } = require('@aws-sdk/client-sqs');
 const { getAuthorizerContext, buildOrganizationFilter, hasPermission, canAccessOrganization } = require('/opt/nodejs/authorizerContext');
-const { composePartEmbeddingSource, composeToolEmbeddingSource, composeIssueEmbeddingSource, composePolicyEmbeddingSource } = require('/opt/nodejs/embedding-composition');
+const { composePartEmbeddingSource, composeToolEmbeddingSource, composeIssueEmbeddingSource, composePolicyEmbeddingSource, composeStateEmbeddingSource } = require('/opt/nodejs/embedding-composition');
 const { getDbClient } = require('/opt/nodejs/db');
-const { handleShares, notEndedSql } = require('./shares');
+const { handleShares, notEndedSql, visibleOfferSql } = require('./shares');
+const { handleOffers } = require('./offers');
 const { changeStock } = require('./stockChange');
 const { escapeLiteral, formatSqlValue, buildUpdateClauses } = require('/opt/nodejs/sqlUtils');
 const { broadcastInvalidation } = require('/opt/nodejs/broadcastInvalidation');
@@ -1072,10 +1073,21 @@ exports.handler = async (event) => {
     // GET /parts/sellable - List sellable parts only
     if (path.endsWith('/parts/sellable') && httpMethod === 'GET') {
       const { limit = 50, offset = 0 } = event.queryStringParameters || {};
+      // The live share with terms on an item that reaches this user's organizations (see visibleOfferSql in shares.js).
+      const offerOn = (type, id, kind = 'sale', alias = 'offer') => `LEFT JOIN LATERAL (
+          SELECT s.state_text AS text, t.price
+          FROM states s
+          JOIN offers t ON t.state_id = s.id AND t.kind = '${kind}'
+          JOIN state_links il ON il.state_id = s.id AND il.entity_type = '${type}' AND il.entity_id = ${id}
+          WHERE ${visibleOfferSql(kind, accessibleOrgIds)}
+          ORDER BY s.captured_at DESC LIMIT 1
+        ) ${alias} ON true`;
       const sql = `SELECT json_agg(row_to_json(t)) FROM (
         SELECT 
-          parts.id, parts.name, parts.description, parts.policy, parts.category, 
-          parts.current_quantity, parts.minimum_quantity, parts.cost_per_unit,
+          parts.id, parts.name, COALESCE(offer.text, parts.description) AS description, parts.policy, parts.category, 
+          parts.current_quantity, parts.minimum_quantity,
+          COALESCE(offer.price, parts.cost_per_unit) AS cost_per_unit,
+          rent.text AS rental_text, rent.price AS rental_price,
           parts.unit, parts.parent_structure_id, parts.storage_location, 
           parts.accountable_person_id, parts.sellable,
           parent_tool.name as parent_structure_name,
@@ -1089,6 +1101,8 @@ exports.handler = async (event) => {
           part_gps.gps_latitude, part_gps.gps_longitude
         FROM parts
         LEFT JOIN tools parent_tool ON parts.parent_structure_id = parent_tool.id
+        ${offerOn('part', 'parts.id')}
+        ${offerOn('part', 'parts.id', 'rental', 'rent')}
           LEFT JOIN LATERAL (
             SELECT pme_sub.gps_latitude, pme_sub.gps_longitude, s_sub.captured_at as sort_time
             FROM state_links sl_sub
@@ -1111,16 +1125,29 @@ exports.handler = async (event) => {
             ORDER BY sort_time DESC
             LIMIT 1
           ) part_gps ON true
-        WHERE parts.sellable = true AND parts.removed_at IS NULL
+        WHERE (parts.sellable = true OR offer.text IS NOT NULL OR rent.text IS NOT NULL) AND parts.removed_at IS NULL
         ORDER BY parts.name 
         LIMIT ${limit} OFFSET ${offset}
       ) t;`;
+      // Tools offered for sale to this user: one of each, no stock count.
+      const toolsSql = `SELECT json_agg(row_to_json(t)) FROM (
+        SELECT tools.id, tools.name, offer.text AS description, tools.category,
+               1 AS current_quantity, offer.price AS cost_per_unit,
+               rent.text AS rental_text, rent.price AS rental_price,
+               true AS sellable, tools.image_url
+        FROM tools
+        ${offerOn('tool', 'tools.id')}
+        ${offerOn('tool', 'tools.id', 'rental', 'rent')}
+        WHERE (offer.text IS NOT NULL OR rent.text IS NOT NULL) AND tools.status NOT IN ('removed', 'concluded')
+        ORDER BY tools.name
+      ) t;`;
       
       const result = await queryJSON(sql);
+      const toolResult = await queryJSON(toolsSql);
       return {
         statusCode: 200,
         headers,
-        body: JSON.stringify({ data: result?.[0]?.json_agg || [] })
+        body: JSON.stringify({ data: [...(result?.[0]?.json_agg || []), ...(toolResult?.[0]?.json_agg || [])] })
       };
     }
     
@@ -5927,6 +5954,34 @@ exports.handler = async (event) => {
               MessageBody: JSON.stringify({ stateId, organizationId: orgId, perspective: 'OFFERS' })
             }));
           }
+        },
+      });
+      if (result) return { statusCode: result.statusCode, headers, body: JSON.stringify(result.data) };
+    }
+
+    // ==================== OFFERS ====================
+
+    if (path === '/offers' || path.startsWith('/offers/')) {
+      const result = await handleOffers({
+        httpMethod,
+        path,
+        body: JSON.parse(event.body || '{}'),
+        auth: {
+          userId: authContext.cognito_user_id,
+          accessibleOrgIds,
+          readAll: hasDataReadAll,
+        },
+        getDbClient,
+        queueEmbedding: async (stateId, state, orgId) => {
+          await sqs.send(new SendMessageCommand({
+            QueueUrl: EMBEDDINGS_QUEUE_URL,
+            MessageBody: JSON.stringify({
+              entity_type: 'state',
+              entity_id: stateId,
+              embedding_source: composeStateEmbeddingSource(state),
+              organization_id: orgId
+            })
+          }));
         },
       });
       if (result) return { statusCode: result.statusCode, headers, body: JSON.stringify(result.data) };

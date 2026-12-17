@@ -106,6 +106,23 @@ export async function findSimilarOrganizations({ cognitoUserId, name }) {
   return (await invokeApp('cwf-actions-lambda', '/api/positive-sum/organizations', {}, { cognitoUserId }, { method: 'GET', query: { name } })).data;
 }
 
+// An offer of a tool or part for sale or rent (core service): the description is an observation on
+// the asset and the price an `offers` row; who sees it is a share of that observation.
+export async function createOffer({ cognitoUserId, offer }) {
+  return invokeApp('cwf-core-lambda', '/api/offers', offer, { cognitoUserId });
+}
+
+export async function shareOffer({ cognitoUserId, offerId, organizationId, organizationName }) {
+  return invokeApp('cwf-core-lambda', '/api/shares', {
+    entity_type: 'state', entity_id: offerId, target_org_id: organizationId, note: '',
+    entity_name: 'offer', target_org_name: organizationName,
+  }, { cognitoUserId });
+}
+
+export async function withdrawOffer({ cognitoUserId, offerId }) {
+  return invokeApp('cwf-core-lambda', `/api/offers/${offerId}`, {}, { cognitoUserId }, { method: 'DELETE' });
+}
+
 export async function createOrganization({ cognitoUserId, name }) {
   return (await invokeApp('cwf-actions-lambda', '/api/positive-sum/organizations', { name, seed_member: false }, { cognitoUserId })).data;
 }

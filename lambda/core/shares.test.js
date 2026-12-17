@@ -5,7 +5,7 @@
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert');
-const { handleShares } = require('./shares');
+const { handleShares, visibleOfferSql } = require('./shares');
 
 const ORG_A = 'aaaaaaaa-0000-0000-0000-000000000001';
 const ORG_B = 'bbbbbbbb-0000-0000-0000-000000000002';
@@ -152,5 +152,15 @@ describe('GET routes', () => {
 
   test('other routes fall through', async () => {
     assert.strictEqual(await handleShares({ httpMethod: 'GET', path: '/shares', auth: memberOfA, getDbClient: fakeDb().getDbClient }), null);
+  });
+});
+
+describe('visibleOfferSql', () => {
+  test('reaches the viewer\'s orgs, their parent orgs and the Public org, through a share of the offer', () => {
+    const sql = visibleOfferSql('sale', [ORG_A]);
+    assert.match(sql, /sh\.entity_type = 'state'/);
+    assert.match(sql, /member_organizations/);
+    assert.match(sql, /pub\.name = 'Public'/);
+    assert.ok(sql.includes(`'${ORG_A}'`));
   });
 });
