@@ -2,7 +2,7 @@ const { Client } = require('pg');
 const { getAuthorizerContext } = require('/opt/nodejs/authorizerContext');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
-const { CognitoIdentityProviderClient, AdminCreateUserCommand, AdminSetUserPasswordCommand, ListUsersCommand } = require('@aws-sdk/client-cognito-identity-provider');
+const { CognitoIdentityProviderClient, AdminCreateUserCommand, AdminSetUserPasswordCommand, AdminUpdateUserAttributesCommand, ListUsersCommand } = require('@aws-sdk/client-cognito-identity-provider');
 
 const cognito = new CognitoIdentityProviderClient({ region: 'us-west-2' });
 
@@ -43,6 +43,44 @@ function verifyInviteToken(token) {
 function generateRandomPassword() {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*';
   return Array.from({ length: 24 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+}
+
+// Emails an activation link. Best-effort: the link is returned too.
+async function sendInvite(email, organizationId, organizationName) {
+  // Generate invite token and link
+  const token = generateInviteToken(email, organizationId);
+  const appUrl = process.env.APP_URL || 'https://stargazer-farm.com';
+  const inviteLink = `${appUrl}/accept-invite?token=${token}`;
+
+  // Send the invite email via Resend (best-effort — the link is also returned to the admin)
+  let emailSent = false;
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: `Stargazer Farm <${process.env.INVITE_FROM_EMAIL || 'noreply@stargazer-farm.com'}>`,
+        to: [email],
+        subject: `You've been invited to ${organizationName}`,
+        html: `<div style="background:#f4f6f4;padding:24px 12px;font-family:Arial,Helvetica,sans-serif">
+  <table role="presentation" align="center" width="100%" style="max-width:480px;background:#ffffff;border-radius:8px;padding:32px 24px;text-align:center">
+    <tr><td><img src="${appUrl}/email-logo.png" width="240" alt="Stargazer Farms" style="display:block;margin:0 auto 20px;max-width:100%;height:auto"></td></tr>
+    <tr><td style="font-size:20px;font-weight:bold;color:#1a2e1a;padding-bottom:12px">You've been invited to ${escapeHtml(organizationName)}</td></tr>
+    <tr><td style="font-size:15px;color:#444444;padding-bottom:24px">Activate your account to get started.</td></tr>
+    <tr><td style="padding-bottom:24px"><a href="${inviteLink}" style="background:#3aa655;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold;display:inline-block">Activate your account</a></td></tr>
+    <tr><td style="font-size:12px;color:#888888">This link expires in 24 hours.<br>If you weren't expecting this, you can ignore this email.</td></tr>
+  </table>
+</div>`,
+        text: `You've been invited to join ${organizationName}.\n\nActivate your account: ${inviteLink}\n\nThis link expires in 24 hours.`,
+      }),
+    });
+    if (!resp.ok) throw new Error(`Resend ${resp.status}: ${await resp.text()}`);
+    emailSent = true;
+  } catch (emailErr) {
+    console.warn('Failed to send invite email:', emailErr.message);
+  }
+
+  return { emailSent, inviteLink };
 }
 
 // Database configuration
@@ -338,40 +376,80 @@ exports.handler = async (event) => {
         [cognitoUserId, cognitoUserId, email, organizationId, role]
       );
 
-      // Generate invite token and link
-      const token = generateInviteToken(email, organizationId);
-      const appUrl = process.env.APP_URL || 'https://stargazer-farm.com';
-      const inviteLink = `${appUrl}/accept-invite?token=${token}`;
-
-      // Send the invite email via Resend (best-effort — the link is also returned to the admin)
-      let emailSent = false;
-      try {
-        const resp = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            from: `Stargazer Farm <${process.env.INVITE_FROM_EMAIL || 'noreply@stargazer-farm.com'}>`,
-            to: [email],
-            subject: `You've been invited to ${organizationName}`,
-            html: `<div style="background:#f4f6f4;padding:24px 12px;font-family:Arial,Helvetica,sans-serif">
-  <table role="presentation" align="center" width="100%" style="max-width:480px;background:#ffffff;border-radius:8px;padding:32px 24px;text-align:center">
-    <tr><td><img src="${appUrl}/email-logo.png" width="240" alt="Stargazer Farms" style="display:block;margin:0 auto 20px;max-width:100%;height:auto"></td></tr>
-    <tr><td style="font-size:20px;font-weight:bold;color:#1a2e1a;padding-bottom:12px">You've been invited to ${escapeHtml(organizationName)}</td></tr>
-    <tr><td style="font-size:15px;color:#444444;padding-bottom:24px">Activate your account to get started.</td></tr>
-    <tr><td style="padding-bottom:24px"><a href="${inviteLink}" style="background:#3aa655;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold;display:inline-block">Activate your account</a></td></tr>
-    <tr><td style="font-size:12px;color:#888888">This link expires in 24 hours.<br>If you weren't expecting this, you can ignore this email.</td></tr>
-  </table>
-</div>`,
-            text: `You've been invited to join ${organizationName}.\n\nActivate your account: ${inviteLink}\n\nThis link expires in 24 hours.`,
-          }),
-        });
-        if (!resp.ok) throw new Error(`Resend ${resp.status}: ${await resp.text()}`);
-        emailSent = true;
-      } catch (emailErr) {
-        console.warn('Failed to send invite email:', emailErr.message);
-      }
+      const { emailSent, inviteLink } = await sendInvite(email, organizationId, organizationName);
 
       return { statusCode: 200, headers, body: JSON.stringify({ success: true, cognitoUserId, emailSent, inviteLink }) };
+    }
+
+    // POST /api/change-member-email — moves a person's sign-in and every membership to a new
+    // email. Their account id stays, so their history stays with them. It hands the account to
+    // whoever holds the new inbox, so only a superadmin (admin of more than one org) may.
+    if (httpMethod === 'POST' && path.endsWith('/change-member-email')) {
+      const body = JSON.parse(event.body || '{}');
+      const email = String(body.email || '').trim().toLowerCase();
+      const newEmail = String(body.newEmail || '').trim().toLowerCase();
+      const reply = (statusCode, data) => ({ statusCode, headers, body: JSON.stringify(data) });
+
+      if (!email || !newEmail) return reply(400, { error: 'email and newEmail are required' });
+      if (email === newEmail) return reply(400, { error: 'The new email is the same as the current one' });
+
+      const [admin] = await queryParams(
+        `SELECT COUNT(*) AS n FROM organization_members WHERE cognito_user_id::text = $1 AND role = 'admin' AND is_active = true`,
+        [authContext.cognito_user_id]
+      );
+      if (!(Number(admin?.n) > 1)) return reply(403, { error: 'Superadmin permission required' });
+
+      const user = await findNativeUser('email', email);
+      if (!user) return reply(404, { error: 'No account signs in with that email' });
+      const sub = user.Attributes?.find((a) => a.Name === 'sub')?.Value;
+
+      // Includes unlinked Google users: any account on the new email blocks the change.
+      const taken = await cognito.send(new ListUsersCommand({
+        UserPoolId: process.env.USER_POOL_ID,
+        Filter: `email = ${quoteFilterValue(newEmail)}`,
+      }));
+      const others = await queryParams(
+        'SELECT 1 FROM organization_members WHERE lower(email) = $1 AND cognito_user_id::text <> $2 LIMIT 1',
+        [newEmail, sub]
+      );
+      if (taken.Users?.length || others.length) return reply(409, { error: 'Another account already uses the new email' });
+
+      const setSignInEmail = (value) => cognito.send(new AdminUpdateUserAttributesCommand({
+        UserPoolId: process.env.USER_POOL_ID,
+        Username: user.Username,
+        UserAttributes: [
+          { Name: 'email', Value: value },
+          { Name: 'email_verified', Value: 'true' },
+        ],
+      }));
+      await setSignInEmail(newEmail);
+      let memberships;
+      try {
+        memberships = await queryParams(
+          'UPDATE organization_members SET email = $1 WHERE cognito_user_id::text = $2 RETURNING organization_id, is_active',
+          [newEmail, sub]
+        );
+      } catch (err) {
+        await setSignInEmail(email); // sign-in and memberships must not disagree
+        throw err;
+      }
+
+      // Someone who never activated has no password, and their old link no longer works.
+      const awaitingActivation = user.UserStatus === 'FORCE_CHANGE_PASSWORD';
+      let activationEmailSent = false;
+      const membership = memberships.find((m) => m.is_active);
+      if (awaitingActivation && membership) {
+        const [org] = await queryParams('SELECT name FROM organizations WHERE id = $1', [membership.organization_id]);
+        activationEmailSent = (await sendInvite(newEmail, membership.organization_id, org?.name || 'Stargazer Farm')).emailSent;
+      }
+
+      return reply(200, {
+        success: true,
+        membershipsUpdated: memberships.length,
+        awaitingActivation,
+        activationEmailSent,
+        googleStillLinked: Boolean(user.Attributes?.find((a) => a.Name === 'identities')?.Value?.includes('Google')),
+      });
     }
 
     // Admin card management: assign a card to a member, list cards, revoke. Only a hash of the

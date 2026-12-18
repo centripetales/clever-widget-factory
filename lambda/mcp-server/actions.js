@@ -133,6 +133,12 @@ export async function inviteUser({ cognitoUserId, orgId, email, organizationName
   return invokeApp('cwf-organization-lambda', '/api/invite-user', { email, organizationId: orgId, organizationName, role }, { cognitoUserId, orgId });
 }
 
+// Moves a person's sign-in and memberships to a new email; the organization service decides
+// who may (superadmins only).
+export async function changeMemberEmail({ cognitoUserId, email, newEmail }) {
+  return invokeApp('cwf-organization-lambda', '/api/change-member-email', { email, newEmail }, { cognitoUserId });
+}
+
 // The purchases given become the record's line purchases, in the record's org (orgId):
 // those with an id are updated, those without are added, and its others are
 // removed. The service decides who may edit the record.
