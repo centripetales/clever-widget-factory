@@ -8,6 +8,24 @@ const ENTITY_TABLES = { tool: 'tools', part: 'parts', action: 'actions', state: 
 const notEndedSql = (stateRef) =>
   `NOT EXISTS (SELECT 1 FROM state_links ended WHERE ended.entity_type = 'ends' AND ended.entity_id = ${stateRef})`;
 
+// An offer (lambda/core/offers.js) is an observation with a row in `offers`; who can see it is a
+// share of that observation. SQL for "a live offer of this kind whose observation is shared to one of
+// these orgs (or one they are a member of, or to the org named 'Public', which reaches anyone)".
+// `s` is the offer's state.
+const visibleOfferSql = (kind, orgIds) => {
+  const ids = `ARRAY[${orgIds.map(id => `'${String(id).replace(/'/g, "''")}'`).join(',')}]::text[]`;
+  return `EXISTS (SELECT 1 FROM offers t WHERE t.state_id = s.id AND t.kind = '${kind}')
+    AND ${notEndedSql('s.id')}
+    AND EXISTS (
+      SELECT 1 FROM state_links sh
+        JOIN state_links o ON o.state_id = sh.state_id AND o.entity_type = 'organization'
+       WHERE sh.entity_type = 'state' AND sh.entity_id = s.id
+         AND ${notEndedSql('sh.state_id')}
+         AND (o.entity_id::text IN (SELECT unnest(${ids})
+                UNION SELECT mo.organization_id::text FROM member_organizations mo WHERE mo.member_organization_id::text = ANY(${ids}))
+              OR EXISTS (SELECT 1 FROM organizations pub WHERE pub.id::text = o.entity_id::text AND pub.name = 'Public')))`;
+};
+
 // Shares routes. `auth` comes from the authorizer context, never the request:
 // { userId, organizationId, accessibleOrgIds, readAll }.
 // `queueReadings(stateIds, orgId)` queues observations for the perspectives worker.
@@ -203,4 +221,4 @@ async function handleShares({ httpMethod, path, body = {}, query = {}, auth, get
   return null;
 }
 
-module.exports = { handleShares, notEndedSql };
+module.exports = { handleShares, notEndedSql, visibleOfferSql };

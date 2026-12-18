@@ -7,12 +7,9 @@ import { listExperiences } from '@/lib/apiService';
 import { experiencesQueryKey } from '@/lib/queryKeys';
 import type { Experience } from '@/types/experiences';
 
-// An experience is open while an action in it is not completed. A reopened
-// action keeps its old completion date, so its status decides; the date is
-// only a fallback for a response without it.
-const isOpen = (experience: Experience) =>
-  (experience.components?.actions || []).some((c) =>
-    c.action && (c.action.status ? c.action.status !== 'completed' : !c.action.completed_at));
+// An experience is open until a person closes it; its outcome may take years
+// to arrive, long after its actions are done.
+const isOpen = (experience: Experience) => !experience.closed_at;
 
 // What it is about, in a few words: its action, otherwise the first
 // observation in it that has text.

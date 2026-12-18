@@ -1,6 +1,51 @@
 # Clever Widget Factory
 
-A comprehensive asset management and accountability system built with React, TypeScript, and AWS.
+An app for recording farm work as reinforcement-learning data, and for building the incentives that let a group of people share that data. It is being developed on a working farm in Capiz, Philippines, with subsistence-farming neighbors as the first participants.
+
+## The idea
+
+Every piece of work is modeled the way a reinforcement-learning problem is:
+
+- **Observation:** what was seen, often with a photo (state).
+- **Action:** what was done, logged with when and by whom.
+- **Experience:** a write-up that ties together the starting state, the actions taken, and the observations that followed. This is the unit of value. The farm has thousands of raw records but only 28 curated experiences, because one well-recorded experience, including a failed one, teaches more than many vague logs.
+- **Policy:** a rule or practice the group has agreed to follow, which actions can reference.
+- **Reward:** the incentive layer. The principle is that value flows to people who create value for others, measured as the expected impact of what they did compared with their next best action, using observations anyone can check. This is the current work.
+
+Current scale on the farm: 4,482 actions, 7,897 observations (7,630 photos), 3,718 financial records, 28 experiences, 7 active policies.
+
+## A worked example: the azolla pond
+
+- **Starting state (Nov 16, 2026):** the azolla in the pond was brown and unhealthy, with sparse rosettes and algae-like filaments.
+- **Action:** about half a liter of aged compost was added.
+- **Result, four days later:** dense, bright green mats with plump fronds. The write-up notes that the two photos were taken in different light and that photos alone don't prove the compost was the cause.
+- **Follow-up (Nov 28):** some azolla was brown again. A visiting neighbor recommended putting compost at the bottom of the pond, and this became a new action whose result will be recorded as its own observation.
+
+Neighbors keep their own azolla containers in the same system. 11 of the 28 experiences are on their containers, so the data comes from more than one person.
+
+## How people use it
+
+The intended interface is Claude, through the MCP server in this repo. People describe what they did in their own words and the structured record is built from that, with no forms to fill in. Gemini or ChatGPT can also be used through the same server. Currently the Claude interface does not upload images, so Claude provides links where one can upload photos and add descriptions.
+
+Lowering the friction of tracking is the easy part. The current experiments are focused on complex problems: creating communities where people are fairly compensated for value they provide to others.
+
+## What this software is for
+
+The goal is to help people notice and connect needs, useful knowledge, and excess surplus in their community. Members can make resources and capabilities visible, coordinate ways to help one another, and learn whether the help had the impact they expected. People should record information because it is useful to them or because they think someone else may want to know it—not simply to collect data for its own sake.
+
+Impact starts as an expectation. Tracking actions and observations gives contributors and recipients a way to show what happened and refine that expectation over time. The community can use this evidence to recognize and compensate contributions that benefit others. Value need not be limited to cash: access to tools, plants, products, skills, knowledge, and reliable relationships can help members act even when money for investments is scarce.
+
+Claude is intended to make participation easier. People can describe what they are doing or need in ordinary language and work with the assistant to create, update, and make sense of useful records. The purpose is to lower the effort of coordinating and learning together, while people decide what is worth recording and sharing.
+
+### Examples in an organic farming community
+
+- **Share planting material:** A new farm may otherwise spend a day traveling to Roxas to find seedlings or risk buying unsuitable or fraudulent items online. Members who have mani-mani starters, madre de cacao, banana plants, or other planting material can make them discoverable to neighbors.
+- **Share equipment and skills:** A member can lend a fruit-picking tool that helps several farms harvest more, or offer chainsaw skills, carabao access, or expertise in using a carabao.
+- **Run a shared experiment:** Members can try drying and processing locally available corn and cassava into chicken feed, record what they expected and observed, and learn together whether it works for their animals and conditions.
+- **Build a community store:** Members can make their products available in one place, helping buyers find local goods and helping producers reach customers.
+- **Strengthen trust and quality:** Transparent prices and contacts make suppliers easier to compare. Evidence that a supplier delivered the agreed amount of sand can help the buyer assess a transaction and help future customers. If members help that supplier improve, the benefit can extend to everyone who buys from them.
+
+These are examples of the community the software aims to support, not a claim that every workflow described here is already implemented. The project is a framework for experimenting with transparency, quality, accountability, and ways to recognize positive impact so value can flow through the community.
 
 ## Current Architecture (Post-Migration)
 

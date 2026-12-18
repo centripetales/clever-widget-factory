@@ -20,6 +20,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { experienceQueryKey, experiencesQueryKey } from '@/lib/queryKeys';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -113,6 +115,7 @@ export default function ExperiencePage() {
 
   const createExperience = useCreateExperience();
   const updateExperience = useUpdateExperience(entityType, entityId);
+  const queryClient = useQueryClient();
 
   // Candidate pool: this container's whole history.
   const { data: candidateStates } = useStates(orgId, {
@@ -522,6 +525,21 @@ export default function ExperiencePage() {
       if (!current.includes(photoUrl)) return prev;
       return { ...prev, [actionId]: current.filter((u) => u !== photoUrl) };
     });
+  };
+
+  // Closing is a person's decision, apart from saving the write-up.
+  const handleToggleClosed = async () => {
+    const closing = !experience?.closed_at;
+    try {
+      await updateExperience.mutateAsync({ experienceId: experienceId!, updates: { closed: closing } });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: experienceQueryKey(experienceId!) }),
+        queryClient.invalidateQueries({ queryKey: experiencesQueryKey() }),
+      ]);
+      toast({ title: closing ? 'Experience closed' : 'Experience reopened' });
+    } catch (err) {
+      toast({ title: 'Failed', description: err instanceof Error ? err.message : 'Could not change it', variant: 'destructive' });
+    }
   };
 
   // --- Save ------------------------------------------------------------
@@ -1191,6 +1209,11 @@ export default function ExperiencePage() {
       </div>
 
       <div className="flex justify-end gap-2 mt-4">
+        {!isNew && (
+          <Button variant="outline" onClick={handleToggleClosed} disabled={isSaving} className="mr-auto">
+            {experience?.closed_at ? 'Reopen' : 'Close'}
+          </Button>
+        )}
         <Button variant="outline" onClick={() => navigate(-1)} disabled={isSaving}>
           Cancel
         </Button>

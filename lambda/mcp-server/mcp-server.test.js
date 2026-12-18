@@ -84,6 +84,15 @@ mock.method(LambdaClient.prototype, 'send', async (command) => {
   if (command.input.FunctionName === 'cwf-state-space-lambda') {
     return { Payload: Buffer.from(JSON.stringify({ statusCode: 200, body: JSON.stringify({ data: { id: event.pathParameters?.id ? 'association-1' : 'model-1' } }) })) };
   }
+  if (command.input.FunctionName === 'cwf-core-lambda' && event.path === '/api/offers') {
+    return { Payload: Buffer.from(JSON.stringify({ statusCode: 200, body: JSON.stringify({ success: true, state_id: 'offer-1' }) })) };
+  }
+  if (command.input.FunctionName === 'cwf-core-lambda' && event.path.startsWith('/api/offers/')) {
+    return { Payload: Buffer.from(JSON.stringify({ statusCode: 200, body: JSON.stringify({ success: true, state_id: 'end-1' }) })) };
+  }
+  if (command.input.FunctionName === 'cwf-core-lambda' && event.path === '/api/shares') {
+    return { Payload: Buffer.from(JSON.stringify({ statusCode: 200, body: JSON.stringify({ success: true, state_id: 'share-1' }) })) };
+  }
   if (command.input.FunctionName === 'cwf-core-lambda') {
     return { Payload: Buffer.from(JSON.stringify({ statusCode: 201, body: JSON.stringify({ data: { id: 'h-1' }, part: { id: body.part_id, current_quantity: '8.000' } }) })) };
   }
@@ -271,6 +280,17 @@ describe('create_action', () => {
     assert.strictEqual(body.assigned_to, 'u-lester');
     assert.deepStrictEqual(body.participants, ['u-mae']);
     assert.match(result.content[0].text, /actions\/new-action/);
+  });
+
+  test('organization_id creates the action and its existing state in that org, and only one the caller belongs to', async () => {
+    const client = await connect(['org-a', 'org-b'], 'Stefan Hamilton', writer);
+    await client.callTool({ name: 'create_action', arguments: { title: 'Generate OMP', existing_state: 'Not started', organization_id: 'org-b' } });
+    assert.strictEqual(invocations[0].event.headers['X-Organization-Id'], 'org-b');
+    assert.strictEqual(invocations[1].event.headers['X-Organization-Id'], 'org-b');
+    const before = invocations.length;
+    const refused = await client.callTool({ name: 'create_action', arguments: { title: 'X', organization_id: 'org-z' } });
+    assert.strictEqual(refused.isError, true);
+    assert.strictEqual(invocations.length, before);
   });
 
   test('the existing state is also saved as an observation linked to the action as its existing state, with a photo link', async () => {
@@ -668,6 +688,18 @@ describe('search_assets low_stock', () => {
     assert.deepStrictEqual(queries[0].params, ['org-a', null, 10, 0]);
     assert.strictEqual(result.assets[0].description, 'Small jars');
     assert.match(result.assets[0].photo, /^https?:\/\/.*organizations\/o\/images\/a\.jpg$/);
+  });
+
+  test('shared lists what your orgs share out, and with whom', async () => {
+    rows = [{ type: 'tool', asset_id: 'tool-1', name: 'Fruit Picker', category: null, total: '1',
+      shared_with: [{ organization: 'Local Group', note: 'For the harvest', shared_at: '2026-11-03T00:00:00Z' }] }];
+    const client = await connect(['org-a']);
+    const result = JSON.parse((await client.callTool({ name: 'search_assets', arguments: { shared: true } })).content[0].text);
+    assert.match(queries[0].sql, /sh\.organization_id = ANY\(\$1::uuid\[\]\)/);
+    assert.match(queries[0].sql, /'ends'/);
+    assert.deepStrictEqual(queries[0].params, [['org-a'], null, 10, 0]);
+    assert.strictEqual(result.assets[0].name, 'Fruit Picker');
+    assert.strictEqual(result.assets[0].shared_with[0].organization, 'Local Group');
   });
 
   test('a search without a query or low_stock is refused', async () => {
@@ -1212,6 +1244,28 @@ describe('get_asset', () => {
     assert.strictEqual(reply.recent_observations[0].claim, 'Fan is loud');
     assert.strictEqual('text_start' in reply.recent_observations[0], false);
     assert.strictEqual(reply.recent_observations[1].text_start, 'Checked wiring');
+  });
+
+  test('a tool shows who it is shared with', async () => {
+    rows = (sql) => {
+      if (sql.includes('FROM tools t')) return [{ type: 'tool', fields: { name: 'Fruit Picker' } }];
+      if (sql.includes('FROM states sh')) return [{ organization: 'Local Group', note: 'For the harvest', shared_at: '2026-11-03T00:00:00Z' }];
+      return [];
+    };
+    const client = await connect(['org-a']);
+    const reply = JSON.parse((await client.callTool({ name: 'get_asset', arguments: { asset_id: 'tool-1' } })).content[0].text);
+    const share = queries.find((q) => q.sql.includes('FROM states sh'));
+    assert.deepStrictEqual(share.params, [['org-a'], 'tool-1']);
+    assert.match(share.sql, /'ends'/);
+    assert.strictEqual(reply.shared_with[0].organization, 'Local Group');
+    assert.strictEqual(reply.shared_with[0].note, 'For the harvest');
+  });
+
+  test('an asset that is not shared has no shared_with', async () => {
+    rows = (sql) => (sql.includes('FROM tools t') ? [{ type: 'tool', fields: { name: 'Axe' } }] : []);
+    const client = await connect(['org-a']);
+    const reply = JSON.parse((await client.callTool({ name: 'get_asset', arguments: { asset_id: 'tool-2' } })).content[0].text);
+    assert.strictEqual('shared_with' in reply, false);
   });
 
   test('a part shows quantities and recent stock changes', async () => {
@@ -1977,7 +2031,9 @@ describe('experiences', () => {
       { asset_id: 'crimper-1', type: 'tool', name: 'Roller crimper', linked_as: ['tool used by an action'] },
       { asset_id: 'manure-1', type: 'part', name: 'Chicken manure', linked_as: ['observation'] },
     ]);
-    assert.deepStrictEqual(reply.span, { from: '2026-10-02', to: '2026-10-20' });
+    // Open until a person closes it, so it runs to today.
+    assert.strictEqual(reply.span.from, '2026-10-02');
+    assert.strictEqual(reply.span.open, true);
   });
 
   test('update_experience replaces an action\'s photo pick', async () => {
@@ -2281,6 +2337,15 @@ describe('policies', () => {
     assert.deepStrictEqual(JSON.parse(update.event.body), { status: 'deprecated', experience_ids: [] });
   });
 
+  test('create_policy and update_policy pass the assets the state is about to the policies service', async () => {
+    const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+    await client.callTool({ name: 'create_policy', arguments: { title: 'Jackhammer', state: 'Someone borrows the jackhammer', text: 'Check the gear oil.', asset_ids: ['tool-1'] } });
+    assert.deepStrictEqual(JSON.parse(invocations[0].event.body).asset_ids, ['tool-1']);
+    rows = [{ organization_id: 'org-a' }];
+    await client.callTool({ name: 'update_policy', arguments: { policy_id: 'policy-1', asset_ids: [] } });
+    assert.deepStrictEqual(JSON.parse(invocations[1].event.body), { asset_ids: [] });
+  });
+
   test('update_policy leaves alone a policy outside the caller orgs', async () => {
     const client = await connect(['org-a'], 'Stefan Hamilton', writer);
     const result = await client.callTool({ name: 'update_policy', arguments: { policy_id: 'policy-1', title: 'x' } });
@@ -2458,3 +2523,56 @@ describe('policy links on actions', () => {
   });
 });
 
+
+describe('offers', () => {
+  const writer = { cognitoUserId: 'cognito-1', canWrite: true };
+  const lookups = (sql) => sql.includes('FROM tools')
+    ? [{ type: 'tool', id: 't1', name: 'Solar Panel' }]
+    : sql.includes('FROM organizations') ? [{ id: 'org-pub', name: 'Public' }] : [];
+  const args = { asset_id: 't1', kind: 'sale', price_php: 4200, description: 'Good condition', visible_to: ['public'] };
+
+  test('create_offer makes the offer on the asset, then shares it to the named organization', async () => {
+    rows = lookups;
+    const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+    const result = await client.callTool({ name: 'create_offer', arguments: args });
+    assert.strictEqual(result.isError, undefined);
+    assert.deepStrictEqual(JSON.parse(result.content[0].text), { offer_id: 'offer-1', asset: 'Solar Panel', kind: 'sale', price_php: 4200, visible_to: ['Public'] });
+    assert.deepStrictEqual(invocations.map((i) => i.event.path), ['/api/offers', '/api/shares']);
+    assert.deepStrictEqual(JSON.parse(invocations[0].event.body), { entity_type: 'tool', entity_id: 't1', kind: 'sale', price: 4200, description: 'Good condition' });
+    assert.strictEqual(JSON.parse(invocations[1].event.body).entity_type, 'state');
+    assert.strictEqual(JSON.parse(invocations[1].event.body).entity_id, 'offer-1');
+    assert.strictEqual(JSON.parse(invocations[1].event.body).target_org_id, 'org-pub');
+  });
+
+  test('create_offer saves nothing when an organization name is unknown', async () => {
+    rows = (sql) => (sql.includes('FROM organizations') ? [] : lookups(sql));
+    const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+    const result = await client.callTool({ name: 'create_offer', arguments: args });
+    assert.strictEqual(result.isError, true);
+    assert.match(result.content[0].text, /No organization named: public/);
+    assert.strictEqual(invocations.length, 0);
+  });
+
+  test('create_offer is refused for a read-only connection', async () => {
+    rows = lookups;
+    const client = await connect(['org-a'], 'Stefan Hamilton', { cognitoUserId: 'cognito-1', canWrite: false });
+    assert.strictEqual((await client.callTool({ name: 'create_offer', arguments: args })).isError, true);
+    assert.strictEqual(invocations.length, 0);
+  });
+
+  test('list_offers only reads offers owned by the caller orgs', async () => {
+    rows = [{ offer_id: 'offer-1', kind: 'sale', price_php: 4200 }];
+    const client = await connect(['org-a', 'org-b']);
+    const result = await client.callTool({ name: 'list_offers', arguments: {} });
+    assert.strictEqual(JSON.parse(result.content[0].text)[0].offer_id, 'offer-1');
+    assert.match(queries[0].sql, /s\.organization_id = ANY\(\$1::uuid\[\]\)/);
+    assert.deepStrictEqual(queries[0].params, [['org-a', 'org-b'], null]);
+  });
+
+  test('withdraw_offer ends the offer through the core service', async () => {
+    const client = await connect(['org-a'], 'Stefan Hamilton', writer);
+    const result = await client.callTool({ name: 'withdraw_offer', arguments: { offer_id: 'offer-1' } });
+    assert.strictEqual(result.isError, undefined);
+    assert.deepStrictEqual(invocations.map((i) => [i.event.httpMethod, i.event.path]), [['DELETE', '/api/offers/offer-1']]);
+  });
+});
