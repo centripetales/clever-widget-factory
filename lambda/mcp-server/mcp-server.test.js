@@ -1437,6 +1437,30 @@ describe('list_organization_members and set_organization_member', () => {
   });
 });
 
+describe('change_member_email', () => {
+  const writer = { cognitoUserId: 'cognito-1', canWrite: true };
+  const args = { name: 'change_member_email', arguments: { email: 'old@x.com', new_email: 'New@x.com' } };
+  const db = (n) => (sql) => (sql.includes('COUNT(*)') ? [{ n }] : []);
+
+  test('asks the organization service, for a superadmin who can write', async () => {
+    rows = db(2);
+    const result = await (await connect(['org-a'], 'S', writer)).callTool(args);
+    assert.strictEqual(result.isError, undefined);
+    assert.strictEqual(invocations[0].functionName, 'cwf-organization-lambda');
+    assert.strictEqual(invocations[0].event.path, '/api/change-member-email');
+    assert.deepStrictEqual(JSON.parse(invocations[0].event.body), { email: 'old@x.com', newEmail: 'New@x.com' });
+    assert.strictEqual(JSON.parse(result.content[0].text).email, 'new@x.com');
+  });
+
+  test('refused for a non-superadmin and a read-only connection', async () => {
+    rows = db(1);
+    assert.strictEqual((await (await connect(['org-a'], 'S', writer)).callTool(args)).isError, true);
+    rows = db(2);
+    assert.strictEqual((await (await connect(['org-a'], 'S', { cognitoUserId: 'cognito-1' })).callTool(args)).isError, true);
+    assert.strictEqual(invocations.length, 0);
+  });
+});
+
 describe('a vendor\'s parts', () => {
   const writer = { cognitoUserId: 'cognito-1', canWrite: true };
   const role = (r) => (sql) => (sql.includes('SELECT role') && r ? [{ role: r }] : []);

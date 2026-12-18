@@ -8,7 +8,7 @@ import {
   changeStock, createAsset, updateAsset, deletePart,
   createExperience, updateExperience, deleteExperience,
   createModel, linkModel, createMetric, createEntityMetric, deleteObservation, deleteMetric, updateMetric, createFinancialRecord, updateFinancialRecord, deleteFinancialRecord,
-  findSimilarOrganizations, createOrganization, inviteUser, saveFinancialRecordPurchases, getTransactionAction, createTransactionAction,
+  findSimilarOrganizations, createOrganization, inviteUser, changeMemberEmail, saveFinancialRecordPurchases, getTransactionAction, createTransactionAction,
   createPolicy, updatePolicy, setActionPolicies, createOffer, shareOffer, withdrawOffer,
 } from './actions.js';
 import { simulate, summarize, expectedPath, expectedOn, compareReadings } from './expectations.js';
@@ -3428,6 +3428,44 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       } catch (err) {
         console.log('set_organization_member failed:', err.message);
         return refuse(`Could not change the member: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
+    'change_member_email',
+    {
+      title: 'Change a member\'s email',
+      description:
+        'Superadmin only. Change the email a person signs in with, in every organization they belong to. ' +
+        'Their history and password stay; someone who never activated gets a new activation email. ' +
+        'Whoever holds the new inbox can take over the account, so confirm the address is theirs. ' +
+        'Read both addresses back to the person asking and only call this once they say yes.',
+      inputSchema: {
+        email: z.string().email().describe('The email they sign in with now'),
+        new_email: z.string().email().describe('The email to change it to'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    },
+    async ({ email, new_email }) => {
+      console.log('change_member_email called');
+      try {
+        const refused = await memberToolRefusal(true);
+        if (refused) return refused;
+        const changed = await changeMemberEmail({ cognitoUserId, email, newEmail: new_email });
+        const out = {
+          email: new_email.toLowerCase(),
+          previous_email: email,
+          memberships_updated: changed.membershipsUpdated,
+          ...(changed.awaitingActivation
+            ? { note: 'They had not activated yet.', activation_email_sent: changed.activationEmailSent }
+            : { note: 'Sign in with the new email and the same password, or use "forgot password".' }),
+          ...(changed.googleStillLinked && { warning: 'A Google account is still linked and can still sign in to this account.' }),
+        };
+        return { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] };
+      } catch (err) {
+        console.log('change_member_email failed:', err.message);
+        return refuse(`Could not change the email: ${err.message}`);
       }
     }
   );
