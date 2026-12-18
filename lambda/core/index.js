@@ -29,6 +29,22 @@ function canManageOrganization(authContext, orgId) {
   );
 }
 
+// Which organization_members rows the caller may change: those of an org they
+// admin, every row for a superadmin (admin of more than one org), and with
+// allowSelf their own. Roles come from the memberships, not `permissions`, which
+// are not specific to the target's org.
+function memberScopeSql(authContext, { allowSelf = false } = {}) {
+  const adminOrgs = (authContext.organization_memberships || [])
+    .filter(m => m.role === 'admin')
+    .map(m => m.organization_id);
+  if (adminOrgs.length > 1) return 'TRUE';
+  const clauses = adminOrgs.map(id => `organization_id = '${escapeLiteral(id)}'`);
+  if (allowSelf && authContext.cognito_user_id) {
+    clauses.push(`cognito_user_id = '${escapeLiteral(authContext.cognito_user_id)}'`);
+  }
+  return clauses.length ? `(${clauses.join(' OR ')})` : 'FALSE';
+}
+
 // Helper to execute SQL and return JSON
 async function queryJSON(sql, params = []) {
   const client = await getDbClient();
@@ -1814,8 +1830,15 @@ exports.handler = async (event) => {
           };
         }
         
-        const sql = `DELETE FROM organization_members WHERE id = '${escapeLiteral(id)}' RETURNING *`;
+        const sql = `DELETE FROM organization_members WHERE id = '${escapeLiteral(id)}' AND ${memberScopeSql(authContext)} RETURNING *`;
         const result = await queryJSON(sql);
+        if (!result.length) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ error: 'Member not found, or you may not remove them' })
+          };
+        }
         return {
           statusCode: 200,
           headers,
@@ -1825,7 +1848,7 @@ exports.handler = async (event) => {
       
       if (httpMethod === 'PUT') {
         const body = JSON.parse(event.body || '{}');
-        const { id, role, is_active } = body;
+        const { id, role, is_active, full_name } = body;
         
         if (!id) {
           return {
@@ -1837,7 +1860,26 @@ exports.handler = async (event) => {
         
         const updates = [];
         if (role !== undefined) updates.push(`role = '${escapeLiteral(role)}'`);
-        if (is_active !== undefined) updates.push(`is_active = ${is_active}`);
+        if (is_active !== undefined) {
+          if (typeof is_active !== 'boolean') {
+            return {
+              statusCode: 400,
+              headers,
+              body: JSON.stringify({ error: 'is_active must be true or false' })
+            };
+          }
+          updates.push(`is_active = ${is_active}`);
+        }
+        if (full_name !== undefined) {
+          if (typeof full_name !== 'string' || !full_name.trim()) {
+            return {
+              statusCode: 400,
+              headers,
+              body: JSON.stringify({ error: 'full_name must be a non-empty string' })
+            };
+          }
+          updates.push(`full_name = '${escapeLiteral(full_name.trim())}'`);
+        }
         
         if (updates.length === 0) {
           return {
@@ -1848,8 +1890,17 @@ exports.handler = async (event) => {
         }
         
         // Support both id (UUID) and cognito_user_id for backwards compatibility
-        const sql = `UPDATE organization_members SET ${updates.join(', ')} WHERE (id = '${escapeLiteral(id)}' OR cognito_user_id = '${escapeLiteral(id)}') RETURNING *`;
+        // Anyone may rename themselves; role and status take an admin.
+        const scope = memberScopeSql(authContext, { allowSelf: role === undefined && is_active === undefined });
+        const sql = `UPDATE organization_members SET ${updates.join(', ')} WHERE (id = '${escapeLiteral(id)}' OR cognito_user_id = '${escapeLiteral(id)}') AND ${scope} RETURNING *`;
         const result = await queryJSON(sql);
+        if (!result.length) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ error: 'Member not found, or you may not change them' })
+          };
+        }
         return {
           statusCode: 200,
           headers,
@@ -1996,12 +2047,20 @@ exports.handler = async (event) => {
         // Update organization member full_name
         const sql = `
           UPDATE organization_members 
-          SET full_name = '${full_name || ''}'
-          WHERE cognito_user_id = '${cognito_user_id}'
+          SET full_name = '${escapeLiteral(full_name || '')}'
+          WHERE cognito_user_id = '${escapeLiteral(cognito_user_id)}'
+            AND ${memberScopeSql(authContext, { allowSelf: true })}
           RETURNING *;
         `;
         
         const result = await queryJSON(sql);
+        if (!result.length) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ error: 'Member not found, or you may not change them' })
+          };
+        }
         return {
           statusCode: 200,
           headers,
