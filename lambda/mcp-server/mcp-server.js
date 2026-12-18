@@ -520,6 +520,55 @@ async function isSuperadmin(cognitoUserId) {
   )).rows[0]?.n) > 1);
 }
 
+// Moves an action, and the observations that belong only to it, to another
+// organization. Whatever else is attached belongs to the old organization
+// (people, assets, policies, expenses, observations about other things), so
+// the move is refused, naming it, until that is cleared. Returns { refused }
+// or { moved_observations }.
+async function moveActionToOrg({ actionId, toOrgId }) {
+  return withDbClient(async (client) => {
+    const action = (await client.query(
+      `SELECT assigned_to, participants, asset_id, required_tools, required_stock FROM actions WHERE id::text = $1`,
+      [actionId]
+    )).rows[0];
+    const has = (v) => (Array.isArray(v) ? v.length > 0 : v != null && v !== '' && !(typeof v === 'object' && Object.keys(v).length === 0));
+    const attached = [
+      has(action.assigned_to) && 'an assignee', has(action.participants) && 'participants', has(action.asset_id) && 'an asset',
+      has(action.required_tools) && 'required tools', has(action.required_stock) && 'required stock',
+    ].filter(Boolean);
+    if ((await client.query(`SELECT 1 FROM action_policies WHERE action_id::text = $1 LIMIT 1`, [actionId])).rows.length > 0) attached.push('linked policies');
+    if ((await client.query(`SELECT 1 FROM financial_records WHERE action_id::text = $1 LIMIT 1`, [actionId])).rows.length > 0) attached.push('an expense');
+    const own = (await client.query(
+      `SELECT sl.state_id::text AS id,
+              EXISTS (SELECT 1 FROM state_links o WHERE o.state_id = sl.state_id
+                        AND NOT (o.entity_type IN ('action', 'existing_state') AND o.entity_id::text = $1)) AS shared
+       FROM state_links sl WHERE sl.entity_type IN ('action', 'existing_state') AND sl.entity_id::text = $1
+       GROUP BY sl.state_id`,
+      [actionId]
+    )).rows;
+    if (own.some((s) => s.shared)) attached.push('observations that are also about something else');
+    if (attached.length > 0) {
+      return { refused: `Not moved: the action has ${attached.join(', ')} in its current organization. Clear or move those first (update_action with them cleared), then move it.` };
+    }
+    const stateIds = own.map((s) => s.id);
+    await client.query('BEGIN');
+    try {
+      await client.query(`UPDATE actions SET organization_id = $2 WHERE id::text = $1`, [actionId, toOrgId]);
+      if (stateIds.length > 0) await client.query(`UPDATE states SET organization_id = $2 WHERE id::text = ANY($1::text[])`, [stateIds, toOrgId]);
+      await client.query(
+        `UPDATE unified_embeddings SET organization_id = $3
+         WHERE (entity_type = 'action' AND entity_id::text = $1) OR (entity_type = 'state' AND entity_id::text = ANY($2::text[]))`,
+        [actionId, stateIds, toOrgId]
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    }
+    return { moved_observations: stateIds.length };
+  });
+}
+
 // The fields given, as the parts and tools service takes them, in one org.
 // Throws when a field doesn't fit the type, the area isn't one, or the
 // caller may not do this.
@@ -2234,10 +2283,14 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           .describe('Parts used and how many (the whole list); a negative quantity is produced'),
         status: z.enum(['not_started', 'in_progress', 'completed']).optional().describe('Start, put back to not started, or complete the action'),
         shared_with_partners: z.boolean().optional().describe('Share the action with partner organizations'),
+        organization_id: z.string().optional().describe(
+          'Move the action, with its existing state and other observations about only it, to this organization. Only a superadmin ' +
+          '(an admin of more than one organization) who is an admin of both, and only when the action has no assignee, participants, asset, ' +
+          'required tools or stock, policies or expense: clear those first. Do the move on its own, before other changes.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    async ({ action_id, title, existing_state, expected_state, plan, policy_ids, assigned_to, participants, asset_id, required_tools, required_stock, status, shared_with_partners }) => {
+    async ({ action_id, title, existing_state, expected_state, plan, policy_ids, assigned_to, participants, asset_id, required_tools, required_stock, status, shared_with_partners, organization_id }) => {
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (!canWrite) {
         return {
@@ -2254,7 +2307,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         ...(status === 'completed' && { completed_at: new Date().toISOString() }),
         ...(shared_with_partners !== undefined && { shared_with_partners }),
       };
-      const fields = [...Object.keys(changes), ...Object.entries({ policy_ids, assigned_to, participants, asset_id, required_tools, required_stock })
+      const fields = [...Object.keys(changes), ...Object.entries({ organization_id, policy_ids, assigned_to, participants, asset_id, required_tools, required_stock })
         .filter(([, v]) => v !== undefined).map(([k]) => k)];
       console.log('update_action called with:', JSON.stringify({ action_id, fields }));
       if (fields.length === 0) {
@@ -2268,6 +2321,19 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         )).rows[0]);
         if (!action) {
           return { content: [{ type: 'text', text: 'No action with that id in your organizations — find it with search_actions.' }], isError: true };
+        }
+
+        let moved = null;
+        if (organization_id && organization_id !== action.organization_id) {
+          if (!accessibleOrgIds.includes(organization_id)) return refuse(`You are not a member of organization ${organization_id}. Nothing was changed.`);
+          if (!await isSuperadmin(cognitoUserId)) return refuse('Only a superadmin (an admin of more than one organization) can move an action to another organization.');
+          if (await memberRole(cognitoUserId, action.organization_id) !== 'admin' || await memberRole(cognitoUserId, organization_id) !== 'admin') {
+            return refuse('You must be an admin of both organizations to move an action between them. Nothing was changed.');
+          }
+          const result = await moveActionToOrg({ actionId: action.id, toOrgId: organization_id });
+          if (result.refused) return refuse(result.refused);
+          moved = { organization_id, observations_moved: result.moved_observations };
+          action.organization_id = organization_id;
         }
 
         if (policy_ids) {
@@ -2332,6 +2398,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             action_id: action.id,
             ...(updated && { title: updated.title, status: updated.status }),
             changed: linking.policies_not_linked ? fields.filter((f) => f !== 'policy_ids') : fields,
+            ...(moved && { moved }),
             ...linking,
             link: `https://stargazer-farm.com/actions/${action.id}`,
           }, null, 2) }],
