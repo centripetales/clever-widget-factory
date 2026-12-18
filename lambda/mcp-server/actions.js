@@ -34,8 +34,8 @@ async function invokeApp(functionName, path, body, { cognitoUserId, orgId }, { m
   return data;
 }
 
-export async function createAction({ cognitoUserId, action }) {
-  return (await invokeApp('cwf-actions-lambda', '/api/actions', action, { cognitoUserId })).data;
+export async function createAction({ cognitoUserId, orgId, action }) {
+  return (await invokeApp('cwf-actions-lambda', '/api/actions', action, { cognitoUserId, orgId })).data;
 }
 
 // Only the fields given change, in the action's org (orgId).
@@ -44,8 +44,8 @@ export async function updateAction({ cognitoUserId, orgId, actionId, changes }) 
 }
 
 // The states service answers with the saved observation itself.
-export async function createObservation({ cognitoUserId, observation }) {
-  return invokeApp('cwf-states-lambda', '/api/states', observation, { cognitoUserId });
+export async function createObservation({ cognitoUserId, orgId, observation }) {
+  return invokeApp('cwf-states-lambda', '/api/states', observation, { cognitoUserId, orgId });
 }
 
 // Only the fields given change, but `links` replaces all of an observation's

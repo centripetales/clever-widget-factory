@@ -282,6 +282,17 @@ describe('create_action', () => {
     assert.match(result.content[0].text, /actions\/new-action/);
   });
 
+  test('organization_id creates the action and its existing state in that org, and only one the caller belongs to', async () => {
+    const client = await connect(['org-a', 'org-b'], 'Stefan Hamilton', writer);
+    await client.callTool({ name: 'create_action', arguments: { title: 'Generate OMP', existing_state: 'Not started', organization_id: 'org-b' } });
+    assert.strictEqual(invocations[0].event.headers['X-Organization-Id'], 'org-b');
+    assert.strictEqual(invocations[1].event.headers['X-Organization-Id'], 'org-b');
+    const before = invocations.length;
+    const refused = await client.callTool({ name: 'create_action', arguments: { title: 'X', organization_id: 'org-z' } });
+    assert.strictEqual(refused.isError, true);
+    assert.strictEqual(invocations.length, before);
+  });
+
   test('the existing state is also saved as an observation linked to the action as its existing state, with a photo link', async () => {
     const client = await connect(['org-a'], 'Stefan Hamilton', writer);
     const result = await client.callTool({ name: 'create_action', arguments: { title: 'Crimp cogon', existing_state: 'Cogon thick below the terraces' } });
@@ -2020,7 +2031,9 @@ describe('experiences', () => {
       { asset_id: 'crimper-1', type: 'tool', name: 'Roller crimper', linked_as: ['tool used by an action'] },
       { asset_id: 'manure-1', type: 'part', name: 'Chicken manure', linked_as: ['observation'] },
     ]);
-    assert.deepStrictEqual(reply.span, { from: '2026-10-02', to: '2026-10-20' });
+    // Open until a person closes it, so it runs to today.
+    assert.strictEqual(reply.span.from, '2026-10-02');
+    assert.strictEqual(reply.span.open, true);
   });
 
   test('update_experience replaces an action\'s photo pick', async () => {

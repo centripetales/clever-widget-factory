@@ -222,6 +222,7 @@ export default function SariSariChat() {
       description: part.description || undefined,
       unit: part.unit || undefined,
       current_quantity: part.current_quantity,
+      image_url: part.image_url || undefined,
       rentalPrice: part.rental_price ?? undefined,
       rentalText: part.rental_text ?? undefined
     };
@@ -289,7 +290,7 @@ export default function SariSariChat() {
   const handleSuggestionClick = (suggestion: string) => {
     // Quick actions — serve from cache, no API call
     if (suggestion === "Show me available products" && availableProducts.length > 0) {
-      const inStock = availableProducts.filter(p => p.current_quantity > 0);
+      const inStock = availableProducts.filter(p => p.current_quantity > 0).slice(0, 20);
       const userMsg: Message = {
         id: `user-${Date.now()}`,
         role: 'user',
@@ -550,7 +551,12 @@ export default function SariSariChat() {
                                   <img 
                                     src={getThumbnailUrl(product.image_url) || ''}
                                     alt={product.name}
-                                    className="w-full h-full object-contain"
+                                    className="w-full h-full object-contain cursor-pointer"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const full = getImageUrl(product.image_url!);
+                                      if (full) window.open(full, '_blank');
+                                    }}
                                   />
                                 ) : (
                                   <div className="text-4xl">🌿</div>

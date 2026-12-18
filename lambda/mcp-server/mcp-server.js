@@ -2081,7 +2081,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
     {
       title: 'Create an action',
       description:
-        'Create a new action in CWF. It is open until it is completed (update_action). Give a title ' +
+        'Create a new action in CWF, in the caller\'s primary organization unless organization_id is given. It is open until it is completed (update_action). Give a title ' +
         'and existing_state (where things are now) from what the person said, and asset_id when they ' +
         'name the asset it is on, and completed_at when it records work already done. Add expected_state ' +
         '(where we want to get to), plan (how we intend to do it, which may deviate from policy) ' +
@@ -2099,15 +2099,20 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         assigned_to: z.string().optional().describe('Name of the person it is assigned to'),
         participants: z.array(z.string()).optional().describe('Names of other people taking part'),
         asset_id: z.string().optional().describe('The tool the action is on (search_assets), if any'),
+        organization_id: z.string().optional().describe('The organization to create it in, one the caller belongs to; leave out for their primary one'),
         completed_at: MEMBERSHIP_DAY.optional().describe(
           'For work already done (e.g. recorded only in observations): the day it was done, YYYY-MM-DD ' +
           '(Asia/Manila). Creates the action already completed on that day.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
-    async ({ title, existing_state, expected_state, plan, policy_ids, assigned_to, participants, asset_id, completed_at }) => {
+    async ({ title, existing_state, expected_state, plan, policy_ids, assigned_to, participants, asset_id, organization_id, completed_at }) => {
       console.log('create_action called with:', JSON.stringify({ title, assigned_to, participants }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
+      if (organization_id && !accessibleOrgIds.includes(organization_id)) {
+        return refuse(`You are not a member of organization ${organization_id}. Nothing was created.`);
+      }
+      const orgId = organization_id || accessibleOrgIds[0];
       if (!canWrite) {
         return {
           content: [{ type: 'text', text: 'This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow creating actions.' }],
@@ -2127,15 +2132,15 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           if (!tool) return NOT_AN_ASSET(asset_id);
         }
         if (policy_ids?.length) {
-          const problem = await withDbClient(async (client) => unlinkablePolicy(client, policy_ids, accessibleOrgIds[0]));
+          const problem = await withDbClient(async (client) => unlinkablePolicy(client, policy_ids, orgId));
           if (problem) return refuse(`${problem} Nothing was created.`);
         }
         // Names become the member user_ids the app stores, within the org
         // the action is created in (the first one, as the app does).
-        const resolve = await memberResolver(accessibleOrgIds[0], [assigned_to, ...(participants || [])]);
+        const resolve = await memberResolver(orgId, [assigned_to, ...(participants || [])]);
 
         const created = await createAction({
-          cognitoUserId,
+          cognitoUserId, orgId: organization_id,
           action: {
             title,
             expected_state: expected_state || null,
@@ -2157,7 +2162,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         let existingStateId = null;
         if (existing_state?.trim()) {
           const observation = await createObservation({
-            cognitoUserId,
+            cognitoUserId, orgId: organization_id,
             observation: {
               state_text: existing_state.trim(),
               photos: [],
