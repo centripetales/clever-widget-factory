@@ -649,10 +649,11 @@ describe('update_action', () => {
 
 describe('update_action organization_id', () => {
   const writer = { cognitoUserId: 'cognito-1', canWrite: true };
-  const db = ({ superadmin = true, role = 'admin', action = {}, policies = false, shared = false } = {}) => (sql) =>
+  const db = ({ superadmin = true, role = 'admin', action = {}, policies = false, shared = false, members = [] } = {}) => (sql) =>
     sql.includes('COUNT(*) AS n FROM organization_members') ? [{ n: superadmin ? 2 : 1 }]
     : sql.includes('SELECT role FROM organization_members') ? [{ role }]
     : sql.includes('FROM actions WHERE id::text = $1 AND organization_id') ? [{ id: 'action-1', organization_id: 'org-a' }]
+    : sql.includes('SELECT cognito_user_id::text AS id FROM organization_members') ? (members || [])
     : sql.includes('SELECT assigned_to, participants') ? [{ assigned_to: null, participants: [], asset_id: null, required_tools: [], required_stock: [], ...action }]
     : sql.includes('FROM action_policies') ? (policies ? [{}] : [])
     : sql.includes('FROM financial_records') ? []
@@ -672,6 +673,14 @@ describe('update_action organization_id', () => {
     assert.ok(sql.some((s) => s.includes('UPDATE unified_embeddings SET organization_id')));
     assert.strictEqual(invocations.length, 0);
     assert.deepStrictEqual(JSON.parse(result.content[0].text).moved, { organization_id: 'org-b', observations_moved: 1 });
+  });
+
+  test('an assignee who is a member of the target organization comes along', async () => {
+    rows = db({ action: { assigned_to: 'u-1', participants: ['u-2'] }, members: [{ id: 'u-1' }, { id: 'u-2' }] });
+    const client = await connect(['org-a', 'org-b'], 'Stefan Hamilton', writer);
+    const result = await client.callTool({ name: 'update_action', arguments: { action_id: 'action-1', organization_id: 'org-b' } });
+    assert.notStrictEqual(result.isError, true);
+    assert.ok(queries.some((q) => q.sql.startsWith('UPDATE actions SET organization_id')));
   });
 
   test('refused for a non-superadmin, a non-admin, an organization the caller is not in, or when things are attached', async () => {
