@@ -2,6 +2,7 @@
 import pg from 'pg';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import exifr from 'exifr';
+import { exifCaptureInstant } from '../../lambda/cwf-image-compressor/captureTime.mjs';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -140,10 +141,8 @@ async function main() {
       
       let capturedAt = 'NULL';
       if (tags.DateTimeOriginal) {
-        const d = new Date(tags.DateTimeOriginal);
-        if (!isNaN(d.getTime())) {
-          capturedAt = `'${d.toISOString()}'`;
-        }
+        const instant = exifCaptureInstant(tags.DateTimeOriginal, tags.OffsetTimeOriginal);
+        if (instant) capturedAt = `'${instant}'`;
       }
       
       const deviceMake = tags.Make ? `'${tags.Make.replace(/'/g, "''")}'` : 'NULL';

@@ -779,12 +779,8 @@ const PHOTO_METADATA = (photoUrlRef) => `LEFT JOIN LATERAL (
   FROM photo_metadata_extractions pme WHERE pme.photo_url = ${photoUrlRef}
   ORDER BY pme.updated_at DESC NULLS LAST LIMIT 1
 ) pm ON true`;
-// Unlike every other time here, a photo's captured_at holds Manila clock
-// digits stored as if UTC (the app's convention for EXIF and file times; see
-// manilaLocalDigitsAsUtc in lambda/states), so it is shifted back to the
-// real instant before formatting.
 const photoTakenWhere = (p) => ({
-  ...(p.taken_at && { taken_at_manila: formatManilaTime(new Date(p.taken_at).getTime() - 8 * 3600 * 1000) }),
+  ...(p.taken_at && { taken_at_manila: formatManilaTime(p.taken_at) }),
   ...(p.gps_latitude != null && p.gps_longitude != null && { gps: `${Number(p.gps_latitude)},${Number(p.gps_longitude)}` }),
 });
 
