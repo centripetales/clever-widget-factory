@@ -291,7 +291,7 @@ const describeMetric = (m) => ({
 // Every reading of a metric, oldest first, with the observation's claim.
 async function findReadings(client, metricId, orgIds) {
   return (await client.query(
-    `SELECT s.id::text AS observation_id, s.captured_at, ms.value, COALESCE(om.full_name, s.captured_by::text) AS captured_by, c.claim
+    `SELECT s.id::text AS observation_id, s.captured_at, ms.value, COALESCE(NULLIF(om.full_name, ''), s.captured_by::text) AS captured_by, c.claim
      FROM metric_snapshots ms
      JOIN states s ON s.id = ms.state_id
      LEFT JOIN organization_members om ON s.captured_by::text = om.cognito_user_id::text AND s.organization_id = om.organization_id
@@ -520,6 +520,62 @@ async function isSuperadmin(cognitoUserId) {
   )).rows[0]?.n) > 1);
 }
 
+// Moves an action, and the observations that belong only to it, to another
+// organization. Whatever else is attached belongs to the old organization
+// (people, assets, policies, expenses, observations about other things), so
+// the move is refused, naming it, until that is cleared. Returns { refused }
+// or { moved_observations }.
+async function moveActionToOrg({ actionId, toOrgId }) {
+  return withDbClient(async (client) => {
+    const action = (await client.query(
+      `SELECT assigned_to, participants, asset_id, required_tools, required_stock FROM actions WHERE id::text = $1`,
+      [actionId]
+    )).rows[0];
+    const has = (v) => (Array.isArray(v) ? v.length > 0 : v != null && v !== '' && !(typeof v === 'object' && Object.keys(v).length === 0));
+    // People can come along when they are already members of the target organization.
+    const people = [action.assigned_to, ...(action.participants || [])].filter(has).map(String);
+    const members = people.length === 0 ? [] : (await client.query(
+      `SELECT cognito_user_id::text AS id FROM organization_members WHERE organization_id::text = $1 AND cognito_user_id::text = ANY($2::text[])`,
+      [toOrgId, people]
+    )).rows.map((r) => r.id);
+    const strangers = people.filter((id) => !members.includes(id));
+    const attached = [
+      strangers.length > 0 && 'an assignee or participants who are not members of the target organization', has(action.asset_id) && 'an asset',
+      has(action.required_tools) && 'required tools', has(action.required_stock) && 'required stock',
+    ].filter(Boolean);
+    if ((await client.query(`SELECT 1 FROM action_policies WHERE action_id::text = $1 LIMIT 1`, [actionId])).rows.length > 0) attached.push('linked policies');
+    if ((await client.query(`SELECT 1 FROM financial_records WHERE action_id::text = $1 LIMIT 1`, [actionId])).rows.length > 0) attached.push('an expense');
+    const own = (await client.query(
+      `SELECT sl.state_id::text AS id,
+              EXISTS (SELECT 1 FROM state_links o WHERE o.state_id = sl.state_id
+                        AND NOT (o.entity_type IN ('action', 'existing_state') AND o.entity_id::text = $1)) AS shared
+       FROM state_links sl WHERE sl.entity_type IN ('action', 'existing_state') AND sl.entity_id::text = $1
+       GROUP BY sl.state_id`,
+      [actionId]
+    )).rows;
+    if (own.some((s) => s.shared)) attached.push('observations that are also about something else');
+    if (attached.length > 0) {
+      return { refused: `Not moved: the action has ${attached.join(', ')} in its current organization. Clear or move those first (update_action with them cleared), then move it.` };
+    }
+    const stateIds = own.map((s) => s.id);
+    await client.query('BEGIN');
+    try {
+      await client.query(`UPDATE actions SET organization_id = $2 WHERE id::text = $1`, [actionId, toOrgId]);
+      if (stateIds.length > 0) await client.query(`UPDATE states SET organization_id = $2 WHERE id::text = ANY($1::text[])`, [stateIds, toOrgId]);
+      await client.query(
+        `UPDATE unified_embeddings SET organization_id = $3
+         WHERE (entity_type = 'action' AND entity_id::text = $1) OR (entity_type = 'state' AND entity_id::text = ANY($2::text[]))`,
+        [actionId, stateIds, toOrgId]
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    }
+    return { moved_observations: stateIds.length };
+  });
+}
+
 // The fields given, as the parts and tools service takes them, in one org.
 // Throws when a field doesn't fit the type, the area isn't one, or the
 // caller may not do this.
@@ -723,12 +779,8 @@ const PHOTO_METADATA = (photoUrlRef) => `LEFT JOIN LATERAL (
   FROM photo_metadata_extractions pme WHERE pme.photo_url = ${photoUrlRef}
   ORDER BY pme.updated_at DESC NULLS LAST LIMIT 1
 ) pm ON true`;
-// Unlike every other time here, a photo's captured_at holds Manila clock
-// digits stored as if UTC (the app's convention for EXIF and file times; see
-// manilaLocalDigitsAsUtc in lambda/states), so it is shifted back to the
-// real instant before formatting.
 const photoTakenWhere = (p) => ({
-  ...(p.taken_at && { taken_at_manila: formatManilaTime(new Date(p.taken_at).getTime() - 8 * 3600 * 1000) }),
+  ...(p.taken_at && { taken_at_manila: formatManilaTime(p.taken_at) }),
   ...(p.gps_latitude != null && p.gps_longitude != null && { gps: `${Number(p.gps_latitude)},${Number(p.gps_longitude)}` }),
 });
 
@@ -745,7 +797,7 @@ const plainText = (html) => (html || '')
   .replace(/\n\s*\n+/g, '\n').trim();
 
 const OBSERVATION_COLUMNS = `s.id::text AS observation_id, s.captured_at, c.claim, LEFT(s.state_text, 300) AS text_start,
-  COALESCE(om.full_name, s.captured_by::text) AS captured_by`;
+  COALESCE(NULLIF(om.full_name, ''), s.captured_by::text) AS captured_by`;
 const OBSERVATION_JOINS = `LEFT JOIN LATERAL (
     SELECT cp.content->>'content' AS claim FROM state_perspectives cp
     WHERE cp.state_id = s.id AND cp.perspective_type = 'CLAIM' AND cp.status = 'SUCCESS' LIMIT 1
@@ -1004,7 +1056,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
               c.claim as claim_text,
               LEFT(s.state_text, 300) as text_start,
               s.captured_at,
-              COALESCE(om.full_name, s.captured_by::text) as captured_by_name,
+              COALESCE(NULLIF(om.full_name, ''), s.captured_by::text) as captured_by_name,
               EXISTS(SELECT 1 FROM state_photos sp2 WHERE sp2.state_id = s.id) as has_photos,
               (
                 SELECT string_agg(sl.entity_type || ':' || sl.entity_id::text, ', ')
@@ -2234,10 +2286,15 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           .describe('Parts used and how many (the whole list); a negative quantity is produced'),
         status: z.enum(['not_started', 'in_progress', 'completed']).optional().describe('Start, put back to not started, or complete the action'),
         shared_with_partners: z.boolean().optional().describe('Share the action with partner organizations'),
+        organization_id: z.string().optional().describe(
+          'Move the action, with its existing state and other observations about only it, to this organization. Only a superadmin ' +
+          '(an admin of more than one organization) who is an admin of both, and only when the action has no asset, required tools or stock, ' +
+          'policies or expense, and any assignee or participants are already members of the target organization: clear those first. ' +
+          'Do the move on its own, before other changes.'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    async ({ action_id, title, existing_state, expected_state, plan, policy_ids, assigned_to, participants, asset_id, required_tools, required_stock, status, shared_with_partners }) => {
+    async ({ action_id, title, existing_state, expected_state, plan, policy_ids, assigned_to, participants, asset_id, required_tools, required_stock, status, shared_with_partners, organization_id }) => {
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (!canWrite) {
         return {
@@ -2254,7 +2311,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         ...(status === 'completed' && { completed_at: new Date().toISOString() }),
         ...(shared_with_partners !== undefined && { shared_with_partners }),
       };
-      const fields = [...Object.keys(changes), ...Object.entries({ policy_ids, assigned_to, participants, asset_id, required_tools, required_stock })
+      const fields = [...Object.keys(changes), ...Object.entries({ organization_id, policy_ids, assigned_to, participants, asset_id, required_tools, required_stock })
         .filter(([, v]) => v !== undefined).map(([k]) => k)];
       console.log('update_action called with:', JSON.stringify({ action_id, fields }));
       if (fields.length === 0) {
@@ -2268,6 +2325,19 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         )).rows[0]);
         if (!action) {
           return { content: [{ type: 'text', text: 'No action with that id in your organizations — find it with search_actions.' }], isError: true };
+        }
+
+        let moved = null;
+        if (organization_id && organization_id !== action.organization_id) {
+          if (!accessibleOrgIds.includes(organization_id)) return refuse(`You are not a member of organization ${organization_id}. Nothing was changed.`);
+          if (!await isSuperadmin(cognitoUserId)) return refuse('Only a superadmin (an admin of more than one organization) can move an action to another organization.');
+          if (await memberRole(cognitoUserId, action.organization_id) !== 'admin' || await memberRole(cognitoUserId, organization_id) !== 'admin') {
+            return refuse('You must be an admin of both organizations to move an action between them. Nothing was changed.');
+          }
+          const result = await moveActionToOrg({ actionId: action.id, toOrgId: organization_id });
+          if (result.refused) return refuse(result.refused);
+          moved = { organization_id, observations_moved: result.moved_observations };
+          action.organization_id = organization_id;
         }
 
         if (policy_ids) {
@@ -2332,6 +2402,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             action_id: action.id,
             ...(updated && { title: updated.title, status: updated.status }),
             changed: linking.policies_not_linked ? fields.filter((f) => f !== 'policy_ids') : fields,
+            ...(moved && { moved }),
             ...linking,
             link: `https://stargazer-farm.com/actions/${action.id}`,
           }, null, 2) }],
@@ -3017,7 +3088,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           // with the components they are on (former ones marked).
           const observations = (await client.query(
             `WITH RECURSIVE ${MEMBERS_CTE('$1', '$2')}
-             SELECT s.id::text AS observation_id, s.captured_at, COALESCE(om.full_name, s.captured_by::text) AS captured_by,
+             SELECT s.id::text AS observation_id, s.captured_at, COALESCE(NULLIF(om.full_name, ''), s.captured_by::text) AS captured_by,
                     c.claim, LEFT(s.state_text, 300) AS text_start,
                     EXISTS(SELECT 1 FROM state_photos ph WHERE ph.state_id = s.id) AS has_photos,
                     array_agg(DISTINCT COALESCE(t.name, pt.name) || CASE WHEN mb.former THEN ' (former component)' ELSE '' END)
@@ -3055,7 +3126,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
           )).rows;
           if (asset.type === 'part') {
             const stockChanges = (await client.query(
-              `SELECT ph.quantity_change, ph.new_quantity, ph.change_reason, ph.changed_at, COALESCE(om.full_name, ph.changed_by::text) AS changed_by
+              `SELECT ph.quantity_change, ph.new_quantity, ph.change_reason, ph.changed_at, COALESCE(NULLIF(om.full_name, ''), ph.changed_by::text) AS changed_by
                FROM parts_history ph
                LEFT JOIN LATERAL (SELECT full_name FROM organization_members WHERE cognito_user_id::text = ph.changed_by::text LIMIT 1) om ON true
                WHERE ph.part_id::text = $1
@@ -3075,7 +3146,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
             [asset_id, accessibleOrgIds]
           )).rows;
           const edits = (await client.query(
-            `SELECT ah.change_type, ah.field_changed, ah.old_value, ah.new_value, ah.changed_at, COALESCE(om.full_name, ah.changed_by::text) AS changed_by
+            `SELECT ah.change_type, ah.field_changed, ah.old_value, ah.new_value, ah.changed_at, COALESCE(NULLIF(om.full_name, ''), ah.changed_by::text) AS changed_by
              FROM asset_history ah
              LEFT JOIN LATERAL (SELECT full_name FROM organization_members WHERE cognito_user_id::text = ah.changed_by::text LIMIT 1) om ON true
              WHERE ah.asset_id::text = $1

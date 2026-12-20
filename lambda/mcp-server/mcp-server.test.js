@@ -150,7 +150,7 @@ describe('organization scoping', () => {
 
   test('get_observation_photos names each photo with when it was taken and where, when known', async () => {
     rows = [
-      { photo_url: 'photos/a.jpg', photo_description: 'Row 3', taken_at: '2026-10-05T09:30:00Z', gps_latitude: '10.5', gps_longitude: '123.25' },
+      { photo_url: 'photos/a.jpg', photo_description: 'Row 3', taken_at: '2026-10-05T01:30:00Z', gps_latitude: '10.5', gps_longitude: '123.25' },
       { photo_url: 'photos/b.jpg', photo_description: null, taken_at: null, gps_latitude: null, gps_longitude: null },
     ];
     const restore = mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/jpeg' } }));
@@ -644,6 +644,60 @@ describe('update_action', () => {
     const reader = await connect(['org-a'], 'Stefan Hamilton', { cognitoUserId: 'cognito-1' });
     assert.strictEqual((await reader.callTool({ name: 'update_action', arguments: { action_id: 'action-1', title: 'x' } })).isError, true);
     assert.strictEqual(invocations.length, 0);
+  });
+});
+
+describe('update_action organization_id', () => {
+  const writer = { cognitoUserId: 'cognito-1', canWrite: true };
+  const db = ({ superadmin = true, role = 'admin', action = {}, policies = false, shared = false, members = [] } = {}) => (sql) =>
+    sql.includes('COUNT(*) AS n FROM organization_members') ? [{ n: superadmin ? 2 : 1 }]
+    : sql.includes('SELECT role FROM organization_members') ? [{ role }]
+    : sql.includes('FROM actions WHERE id::text = $1 AND organization_id') ? [{ id: 'action-1', organization_id: 'org-a' }]
+    : sql.includes('SELECT cognito_user_id::text AS id FROM organization_members') ? (members || [])
+    : sql.includes('SELECT assigned_to, participants') ? [{ assigned_to: null, participants: [], asset_id: null, required_tools: [], required_stock: [], ...action }]
+    : sql.includes('FROM action_policies') ? (policies ? [{}] : [])
+    : sql.includes('FROM financial_records') ? []
+    : sql.includes('FROM state_links sl') ? [{ id: 'state-1', shared }]
+    : [];
+
+  test('moves the action, its own observations and their embeddings to the other organization', async () => {
+    rows = db();
+    const client = await connect(['org-a', 'org-b'], 'Stefan Hamilton', writer);
+    const result = await client.callTool({ name: 'update_action', arguments: { action_id: 'action-1', organization_id: 'org-b' } });
+    assert.notStrictEqual(result.isError, true);
+    const sql = queries.map((q) => q.sql);
+    assert.ok(sql.includes('BEGIN') && sql.includes('COMMIT'));
+    const move = queries.find((q) => q.sql.startsWith('UPDATE actions SET organization_id'));
+    assert.deepStrictEqual(move.params, ['action-1', 'org-b']);
+    assert.deepStrictEqual(queries.find((q) => q.sql.startsWith('UPDATE states SET organization_id')).params, [['state-1'], 'org-b']);
+    assert.ok(sql.some((s) => s.includes('UPDATE unified_embeddings SET organization_id')));
+    assert.strictEqual(invocations.length, 0);
+    assert.deepStrictEqual(JSON.parse(result.content[0].text).moved, { organization_id: 'org-b', observations_moved: 1 });
+  });
+
+  test('an assignee who is a member of the target organization comes along', async () => {
+    rows = db({ action: { assigned_to: 'u-1', participants: ['u-2'] }, members: [{ id: 'u-1' }, { id: 'u-2' }] });
+    const client = await connect(['org-a', 'org-b'], 'Stefan Hamilton', writer);
+    const result = await client.callTool({ name: 'update_action', arguments: { action_id: 'action-1', organization_id: 'org-b' } });
+    assert.notStrictEqual(result.isError, true);
+    assert.ok(queries.some((q) => q.sql.startsWith('UPDATE actions SET organization_id')));
+  });
+
+  test('refused for a non-superadmin, a non-admin, an organization the caller is not in, or when things are attached', async () => {
+    const attempt = async (setup, orgs = ['org-a', 'org-b']) => {
+      rows = db(setup);
+      const client = await connect(orgs, 'Stefan Hamilton', writer);
+      return client.callTool({ name: 'update_action', arguments: { action_id: 'action-1', organization_id: 'org-b' } });
+    };
+    for (const [setup, orgs] of [
+      [{ superadmin: false }], [{ role: 'contributor' }], [{}, ['org-a']],
+      [{ action: { assigned_to: 'u-1' } }], [{ policies: true }], [{ shared: true }],
+    ]) {
+      queries = [];
+      const result = await attempt(setup, orgs);
+      assert.strictEqual(result.isError, true, JSON.stringify(setup));
+      assert.ok(!queries.some((q) => q.sql.startsWith('UPDATE')), JSON.stringify(setup));
+    }
   });
 });
 
@@ -1995,7 +2049,7 @@ describe('experiences', () => {
       if (sql.includes('FROM experiences e')) return [{ id: 'x-2', type: null, asset_id: null, asset: null, created_at: '2026-11-01T00:00:00Z', metadata: { action_photo_inclusions: { 'a-1': ['photos/stake.jpg'] } }, written_by: 'Stefan' }];
       if (sql.includes('FROM experience_components ec')) return [{ component_type: 'action', action_id: 'a-1', title: 'Spread gypsum by the stake', status: 'completed' }];
       if (sql.includes("sl.entity_type = 'action' AND sl.entity_id::text = ANY")) return [
-        { action_id: 'a-1', observation_id: 'o-5', photo_url: 'photos/stake.jpg', photo_description: 'Stake at row 3', taken_at: '2026-10-05T09:30:00Z', gps_latitude: '10.123456', gps_longitude: '123.654321' },
+        { action_id: 'a-1', observation_id: 'o-5', photo_url: 'photos/stake.jpg', photo_description: 'Stake at row 3', taken_at: '2026-10-05T01:30:00Z', gps_latitude: '10.123456', gps_longitude: '123.654321' },
         { action_id: 'a-1', observation_id: 'o-5', photo_url: 'photos/bag.jpg', photo_description: null },
       ];
       return [];

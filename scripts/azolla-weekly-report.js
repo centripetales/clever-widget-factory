@@ -260,8 +260,9 @@ async function photoDaysByPerson(client, ids) {
   for (const r of res.rows) {
     const submittedLocal = manilaLocalFromUTC(r.submitted_at);
     let trueTime = submittedLocal;
-    if (r.exif_captured_at && Math.abs(r.exif_captured_at.getUTCFullYear() - submittedLocal.getUTCFullYear()) <= 1) {
-      trueTime = r.exif_captured_at;
+    const photoLocal = r.exif_captured_at && manilaLocalFromUTC(r.exif_captured_at);
+    if (photoLocal && Math.abs(photoLocal.getUTCFullYear() - submittedLocal.getUTCFullYear()) <= 1) {
+      trueTime = photoLocal;
     }
     const day = dateKeyFromLocalDigits(trueTime);
     if (day < START || day > END) continue;
@@ -311,8 +312,9 @@ async function actionScopedPhoneStats(client, actionId) {
   for (const r of photoRes.rows) {
     const submittedLocal = manilaLocalFromUTC(r.submitted_at);
     let trueTime = submittedLocal;
-    if (r.exif_captured_at && Math.abs(r.exif_captured_at.getUTCFullYear() - submittedLocal.getUTCFullYear()) <= 1) {
-      trueTime = r.exif_captured_at;
+    const photoLocal = r.exif_captured_at && manilaLocalFromUTC(r.exif_captured_at);
+    if (photoLocal && Math.abs(photoLocal.getUTCFullYear() - submittedLocal.getUTCFullYear()) <= 1) {
+      trueTime = photoLocal;
     }
     const day = dateKeyFromLocalDigits(trueTime);
     if (day >= START && day <= END) days.add(day);

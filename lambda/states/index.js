@@ -542,19 +542,6 @@ async function getState(id, authContext, headers) {
   }
 }
 
-// photo_metadata_extractions.captured_at is stored as raw local (Asia/Manila)
-// clock digits, not true UTC, despite being a timestamptz column — matching
-// the pre-existing EXIF convention (see cwf-image-compressor). Philippines
-// has no DST, so shifting the real UTC instant by +8h and storing that as
-// the "UTC" value makes later UTC-getter reads (e.g. getUTCHours()) return
-// Manila wall-clock digits, consistent with how EXIF captured_at is read
-// elsewhere (scripts/azolla-coverage-fetch-data.js's manilaLocalFromUTC()).
-function manilaLocalDigitsAsUtc(isoString) {
-  const d = new Date(isoString);
-  if (isNaN(d.getTime())) return null;
-  return new Date(d.getTime() + 8 * 3600 * 1000).toISOString();
-}
-
 // Writes browser-captured photo metadata (File.lastModified, capture method,
 // original file info, device GPS) into photo_metadata_extractions, source-
 // tagged 'file'/'device'. This table also has an independent async writer
@@ -570,7 +557,9 @@ async function writeClientCaptureMetadata(client, photo) {
     photo.client_gps_latitude != null || photo.client_gps_longitude != null;
   if (!hasAnyMetadata) return;
 
-  const capturedAt = photo.client_captured_at ? manilaLocalDigitsAsUtc(photo.client_captured_at) : null;
+  // client_captured_at is already a true instant; an unreadable one is dropped.
+  const clientDate = new Date(photo.client_captured_at ?? NaN);
+  const capturedAt = isNaN(clientDate.getTime()) ? null : clientDate.toISOString();
   const latitude = photo.client_gps_latitude ?? null;
   const longitude = photo.client_gps_longitude ?? null;
 

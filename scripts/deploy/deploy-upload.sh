@@ -13,7 +13,7 @@ cd ../..
 
 echo "🚀 Deploying image compressor Lambda..."
 cd lambda/cwf-image-compressor
-zip -r function.zip index.mjs node_modules
+zip -r function.zip index.mjs captureTime.mjs node_modules
 aws lambda update-function-code \
   --function-name cwf-image-compressor \
   --zip-file fileb://function.zip \

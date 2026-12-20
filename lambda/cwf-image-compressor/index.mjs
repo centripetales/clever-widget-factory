@@ -2,6 +2,7 @@ import { S3Client, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import sharp from 'sharp';
 import exifr from 'exifr';
+import { exifCaptureInstant } from './captureTime.mjs';
 
 const s3Client = new S3Client({ region: 'us-west-2' });
 const lambdaClient = new LambdaClient({ region: 'us-west-2' });
@@ -130,10 +131,8 @@ export const handler = async (event) => {
         
         let capturedAt = 'NULL';
         if (exifrOutput.DateTimeOriginal) {
-          const d = new Date(exifrOutput.DateTimeOriginal);
-          if (!isNaN(d.getTime())) {
-            capturedAt = `'${d.toISOString()}'`;
-          }
+          const instant = exifCaptureInstant(exifrOutput.DateTimeOriginal, exifrOutput.OffsetTimeOriginal);
+          if (instant) capturedAt = `'${instant}'`;
         }
         
         const deviceMake = exifrOutput.Make ? `'${exifrOutput.Make.replace(/'/g, "''")}'` : 'NULL';
