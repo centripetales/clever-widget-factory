@@ -79,9 +79,7 @@ function manilaLocalFromUTC(utcDate) {
 }
 
 // `d` must already carry local wall-clock digits in its UTC getters —
-// either a shifted-UTC app timestamp (see above), or a
-// photo_metadata_extractions.captured_at value used as-is (see the note
-// in the main query loop below).
+// i.e. a timestamp already shifted by manilaLocalFromUTC above.
 function dateKeyFromLocalDigits(d) {
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
@@ -127,18 +125,15 @@ async function main() {
       // (bad signal, connectivity issues) should count toward the day it was
       // actually taken, not the day it finally went through.
       //
-      // photo_metadata_extractions.captured_at is stored as raw local Manila
-      // clock digits regardless of source (both writers use this convention —
-      // see migration 016's column comment), so it's used AS-IS here, not
-      // converted again — converting it a second time would double-shift it
-      // by another 8 hours. Guarded against broken device clocks (e.g. a dead
+      // Both times are true instants and get the same Manila shift. Guarded against broken device clocks (e.g. a dead
       // battery resetting an old Android phone to 2017): only trust it if its
       // year is close to the app's own year.
       const appLocal = manilaLocalFromUTC(r.captured_at_from_state);
       let trueTime = appLocal;
       let timeSource = 'submitted';
-      if (r.captured_at && Math.abs(r.captured_at.getUTCFullYear() - appLocal.getUTCFullYear()) <= 1) {
-        trueTime = r.captured_at;
+      const photoLocal = r.captured_at && manilaLocalFromUTC(r.captured_at);
+      if (photoLocal && Math.abs(photoLocal.getUTCFullYear() - appLocal.getUTCFullYear()) <= 1) {
+        trueTime = photoLocal;
         // captured_at_source is NULL for every row written before migration
         // 016 added the column — that's all pre-existing EXIF data (the only
         // writer at the time), so NULL here means 'exif' just as much as the

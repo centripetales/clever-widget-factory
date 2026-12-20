@@ -150,7 +150,7 @@ describe('organization scoping', () => {
 
   test('get_observation_photos names each photo with when it was taken and where, when known', async () => {
     rows = [
-      { photo_url: 'photos/a.jpg', photo_description: 'Row 3', taken_at: '2026-10-05T09:30:00Z', gps_latitude: '10.5', gps_longitude: '123.25' },
+      { photo_url: 'photos/a.jpg', photo_description: 'Row 3', taken_at: '2026-10-05T01:30:00Z', gps_latitude: '10.5', gps_longitude: '123.25' },
       { photo_url: 'photos/b.jpg', photo_description: null, taken_at: null, gps_latitude: null, gps_longitude: null },
     ];
     const restore = mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/jpeg' } }));
@@ -1995,7 +1995,7 @@ describe('experiences', () => {
       if (sql.includes('FROM experiences e')) return [{ id: 'x-2', type: null, asset_id: null, asset: null, created_at: '2026-11-01T00:00:00Z', metadata: { action_photo_inclusions: { 'a-1': ['photos/stake.jpg'] } }, written_by: 'Stefan' }];
       if (sql.includes('FROM experience_components ec')) return [{ component_type: 'action', action_id: 'a-1', title: 'Spread gypsum by the stake', status: 'completed' }];
       if (sql.includes("sl.entity_type = 'action' AND sl.entity_id::text = ANY")) return [
-        { action_id: 'a-1', observation_id: 'o-5', photo_url: 'photos/stake.jpg', photo_description: 'Stake at row 3', taken_at: '2026-10-05T09:30:00Z', gps_latitude: '10.123456', gps_longitude: '123.654321' },
+        { action_id: 'a-1', observation_id: 'o-5', photo_url: 'photos/stake.jpg', photo_description: 'Stake at row 3', taken_at: '2026-10-05T01:30:00Z', gps_latitude: '10.123456', gps_longitude: '123.654321' },
         { action_id: 'a-1', observation_id: 'o-5', photo_url: 'photos/bag.jpg', photo_description: null },
       ];
       return [];

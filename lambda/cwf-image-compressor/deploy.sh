@@ -14,8 +14,8 @@ echo "📦 Installing dependencies with Sharp compiled for Lambda (Linux x64)...
 rm -rf node_modules
 npm install --platform=linux --arch=x64 --libc=glibc
 
-echo "📦 Packaging Lambda (index.mjs + node_modules/)..."
-zip -r function.zip index.mjs node_modules/ package.json
+echo "📦 Packaging Lambda (index.mjs, captureTime.mjs + node_modules/)..."
+zip -r function.zip index.mjs captureTime.mjs node_modules/ package.json
 
 echo "🚀 Deploying to AWS Lambda ($FUNCTION_NAME)..."
 DEPLOY_OUTPUT=$(aws lambda update-function-code \
