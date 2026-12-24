@@ -264,3 +264,9 @@ function withLinks(text) {
   }
   return html + escapeHtml(text.slice(from));
 }
+
+// Almanac: public reference datasets, outside the app's database, queried
+// read-only by its own Lambda (repository `almanac`).
+export async function callAlmanac(payload) {
+  return invoke('almanac-query', payload);
+}

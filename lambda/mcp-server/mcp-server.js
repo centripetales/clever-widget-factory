@@ -12,6 +12,7 @@ import {
   createPolicy, updatePolicy, setActionPolicies, createOffer, shareOffer, withdrawOffer,
 } from './actions.js';
 import { simulate, summarize, expectedPath, expectedOn, compareReadings } from './expectations.js';
+import { registerAlmanacTools } from './almanac.js';
 
 const SIMILARITY_THRESHOLD = 0.45;
 const DEFAULT_LIMIT = 10;
@@ -5042,6 +5043,8 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       }
     }
   );
+
+  registerAlmanacTools(server, { accessibleOrgIds });
 
   return server;
 }
