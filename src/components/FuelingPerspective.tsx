@@ -11,7 +11,7 @@ export function FuelingPerspective({ perspective }: { perspective: FinancialReco
       {vehicle && <p className="font-medium">Fuel fill: {vehicle.name}</p>}
       {odometer.observed && row('Odometer', 'Observed', odometer.reading !== null && `${odometer.reading} km as read`)}
       {/* Lines can be read from a slip the model does not call a receipt */}
-      {(receipt.observed || lines > 0) && row('Receipt', receipt.kind ? (receipt.kind === 'handwritten' ? 'Handwritten' : 'Printed') : receipt.observed && 'Observed', lines > 0 && `${lines} ${lines === 1 ? 'line' : 'lines'} read`)}
+      {(receipt.observed || lines > 0) && row('Receipt', receipt.kind ? (receipt.kind === 'handwritten' ? 'Handwritten' : 'Printed') : receipt.observed && 'Observed', receipt.legibility === 'unreadable' && 'unreadable', lines > 0 && `${lines} ${lines === 1 ? 'line' : 'lines'} read`)}
       {pump.observed && row('Fuel pump', 'Observed', pump.liters !== null && `${pump.liters} L`, pump.octane ?? false)}
       <p className="text-muted-foreground">
         Read by {perspective.model_id} ({perspective.version}) · {new Date(perspective.created_at).toLocaleDateString()}

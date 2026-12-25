@@ -28,6 +28,7 @@ const TIME_FRAMES = [
 ] as const;
 
 import { creditStatus } from '@/lib/credit';
+import { unreadLabel } from '@/lib/itemization';
 
 const PAYMENT_METHODS = ['Cash', 'SCash', 'GCash', 'Wise', 'Credit'] as const;
 
@@ -136,7 +137,7 @@ export default function Finances() {
     }
     if (methodFilter === 'Unpaid') records = records.filter(r => r.payment_method === 'Credit' && creditStatus(r).owed > 0);
     else if (methodFilter === 'Overpaid') records = records.filter(r => r.payment_method === 'Credit' && creditStatus(r).overpaid > 0);
-    else if (methodFilter === 'Items not read') records = records.filter(r => r.items_not_read);
+    else if (methodFilter === 'Missing items') records = records.filter(r => r.items_not_read);
     else if (methodFilter !== 'All') records = records.filter(r => r.payment_method === methodFilter);
     if (creatorFilter !== 'All') records = records.filter(r => (r.created_by_name || 'Unknown') === creatorFilter);
     if (isFilterActive && maxwellRecordIds.length > 0) records = records.filter(r => maxwellRecordIdSet.has(r.id));
@@ -422,7 +423,7 @@ export default function Finances() {
             {PAYMENT_METHODS.map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}
             <SelectItem value="Unpaid">Unpaid credit</SelectItem>
             <SelectItem value="Overpaid">Overpaid credit</SelectItem>
-            <SelectItem value="Items not read">Items not read</SelectItem>
+            <SelectItem value="Missing items">Missing items</SelectItem>
           </SelectContent>
         </Select>
         <Select value={creatorFilter} onValueChange={setCreatorFilter}>
@@ -522,7 +523,7 @@ export default function Finances() {
                       </TableCell>
                       <TableCell className="max-w-[200px] py-2 text-sm">
                         <span className="block truncate">{record.description}</span>
-                        {record.items_not_read && <span className="block text-[10px] font-medium text-amber-600">Items not read</span>}
+                        {record.items_not_read && <span className="block text-[10px] font-medium text-amber-600">{unreadLabel(record.analysis_status)}</span>}
                       </TableCell>
                       <TableCell className={cn("text-right font-medium whitespace-nowrap py-2 text-sm", record.amount < 0 ? 'text-green-600' : '')}>
                         {record.amount < 0 ? '+' : '-'}{Math.abs(record.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}

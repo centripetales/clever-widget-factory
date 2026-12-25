@@ -18,7 +18,7 @@ export interface FinancialRecordPerspective {
   content: {
     vehicle: { id: string; name: string } | null;
     odometer: { observed: boolean; reading: number | null };
-    receipt: { observed: boolean; kind?: 'printed' | 'handwritten' | null; purchases: { purchase_text: string; amount: number }[] };
+    receipt: { observed: boolean; kind?: 'printed' | 'handwritten' | null; legibility?: 'clear' | 'partly' | 'unreadable' | null; purchases: { purchase_text: string; amount: number }[] };
     pump: { observed: boolean; liters: number | null; octane: string | null };
     policy_ids: string[];
   };
@@ -100,6 +100,8 @@ export interface FinancialRecord {
   amount_paid?: number | string | null;
   /** An expense with photos and no purchases (list only) */
   items_not_read?: boolean;
+  /** Why it has none, from the last analysis of its photos; null when none is on record (list only) */
+  analysis_status?: 'failed' | 'unreadable' | 'not_saved' | 'no_receipt' | null;
   /** What the purchases add up to, null when there are none (list only) */
   purchases_total?: number | string | null;
   payments?: RelatedRecord[];
