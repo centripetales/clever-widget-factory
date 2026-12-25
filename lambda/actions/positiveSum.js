@@ -145,9 +145,9 @@ function pointsFrom(records, onRewarded, userId) {
   return { earned, spent, balance: Math.round((earned - spent) * 100) / 100 };
 }
 
-// A person's points with one organization.
-async function orgPoints(client, userId, orgId, records = null) {
-  const found = records || await loadRecords(client, [orgId]);
+// A person's points across all their organizations: one balance, spent anywhere.
+async function pointsAcross(client, userId, orgIds, records = null) {
+  const found = records || await loadRecords(client, orgIds);
   const onRewarded = await loadRewarded(client, [...new Set(found.rewards.map(r => r.action_id))]);
   return pointsFrom(found, onRewarded, userId);
 }
@@ -951,7 +951,8 @@ async function handlePositiveSum({ event, authContext, dbConfig, queueEmbedding,
         .filter(o => o.rewards.length > 0);
       // The people of these orgs and of the viewer's own orgs: who a challenge can be assigned to.
       const members = await loadMembers(client, [...new Set([...orgIds, ...memberOrgIds])]);
-      const points = pointsFrom(records, onRewarded, userId);
+      // Points are one balance, whichever organization the page is showing.
+      const points = await pointsAcross(client, userId, memberOrgIds);
       return { statusCode: 200, data: { goals, ready, challenges, members, offers, points } };
     }
 
@@ -973,4 +974,4 @@ async function completeGoalsForOption(dbConfig, optionId, organizationId) {
   });
 }
 
-module.exports = { handlePositiveSum, completeGoalsForOption, HttpError, loadRecords, orgPoints, pointsFrom };
+module.exports = { handlePositiveSum, completeGoalsForOption, HttpError, loadRecords, pointsAcross, pointsFrom };

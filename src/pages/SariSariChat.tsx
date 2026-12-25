@@ -6,13 +6,14 @@ import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Badge } from '@/components/ui/badge';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Send, User, Loader2, RefreshCw, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, History } from 'lucide-react';
+import { ArrowLeft, Send, User, Loader2, RefreshCw, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, History, Plus } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { apiService, getApiData } from '@/lib/apiService';
 import { getThumbnailUrl, getImageUrl } from '@/lib/imageUtils';
 import { InventoryHistoryDialog } from '@/components/InventoryHistoryDialog';
 import { StoreCredit } from '@/components/StoreCredit';
 import { StoreCheckout } from '@/components/StoreCheckout';
+import type { TallyItem } from '@/types/storeCheckout';
 import { usePositiveSumOrgs } from '@/hooks/positiveSum/usePositiveSumOrgs';
 
 interface Message {
@@ -37,6 +38,7 @@ interface ProductInfo {
   rentalPrice?: number;
   rentalText?: string;
   wantedQuantity?: number; // set only in the Wanted list: how many short of the minimum
+  buyable?: boolean; // can go in the cart
 }
 
 interface Part {
@@ -61,6 +63,13 @@ export default function SariSariChat() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const positiveSumOrgs = usePositiveSumOrgs();
+  const [cart, setCart] = useState<TallyItem[]>([]);
+  const addToCart = (product: ProductInfo) => setCart(items => {
+    const found = items.find(i => i.part_id === product.id);
+    const quantity = (found?.quantity ?? 0) + 1;
+    const line = { part_id: product.id, name: product.name, unit: product.unit || '', quantity, price: product.price, total: quantity * product.price };
+    return found ? items.map(i => (i.part_id === product.id ? { ...line, shown: false } : i)) : [...items, line];
+  });
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -293,6 +302,7 @@ export default function SariSariChat() {
     image_url: part.image_url || undefined,
     rentalPrice: part.rental_price ?? undefined,
     rentalText: part.rental_text ?? undefined,
+    buyable: part.sellable && part.current_quantity > 0 && (part.cost_per_unit ?? 0) > 0,
   });
 
   const isAvailable = (p: Part) => p.current_quantity > 0 || p.rental_price != null;
@@ -523,19 +533,19 @@ export default function SariSariChat() {
                 <img src="/stargazer-farm-logo.svg" alt="Stargazer Farm" className="h-6 w-6" />
                 Stargazer Farm
               </h1>
-              {positiveSumOrgs.map(org => (
-                <StoreCredit key={org.id} orgId={org.id} orgName={positiveSumOrgs.length > 1 ? org.name : ''} />
-              ))}
+              {/* Points are one balance, so it shows once. */}
+              {positiveSumOrgs[0] && <StoreCredit orgId={positiveSumOrgs[0].id} />}
             </div>
           </div>
-          <StoreCheckout />
+          <StoreCheckout items={cart} setItems={setCart}
+            imageOf={partId => availableProductsCache.find(p => p.id === partId)?.image_url} />
         </div>
       </header>
 
       {/* Chat Interface */}
       <main className="flex flex-col h-[calc(100vh-80px)]">
         {/* Messages Area */}
-        <ScrollArea className="flex-1 p-4">
+        <ScrollArea className="flex-1 p-4 [&>[data-orientation=vertical]]:hidden">
           <div className="max-w-4xl mx-auto space-y-4">
             {messages.map((message) => (
               <div
@@ -644,9 +654,22 @@ export default function SariSariChat() {
                                     Wanted: {Number(product.wantedQuantity.toFixed(3))} {product.unit}
                                   </span>
                                 ) : (product.price > 0 || product.rentalPrice === undefined) && (
-                                  <span className="text-xs text-muted-foreground">
-                                    ₱{product.price.toFixed(2)}{product.unit ? `/${product.unit}` : ''}
-                                  </span>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs text-muted-foreground">
+                                      ₱{product.price.toFixed(2)}{product.unit ? `/${product.unit}` : ''}
+                                    </span>
+                                    {product.buyable && (() => {
+                                      const inCart = cart.find(i => i.part_id === product.id)?.quantity;
+                                      return (
+                                        <button type="button" aria-label={`Add ${product.name} to cart`}
+                                          className="flex items-center gap-1 rounded px-1 text-xs text-muted-foreground hover:text-foreground"
+                                          onClick={(e) => { e.stopPropagation(); addToCart(product); }}>
+                                          {inCart && <span className="font-semibold text-foreground">{inCart}</span>}
+                                          <Plus className="h-4 w-4" />
+                                        </button>
+                                      );
+                                    })()}
+                                  </div>
                                 )}
                                 {product.rentalPrice !== undefined && (
                                   <span className="block text-amber-700 dark:text-amber-400">

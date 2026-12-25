@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiService, getApiData } from '@/lib/apiService';
-import type { CheckoutResult, CheckoutTally, StorePurchase, TallyItem } from '@/types/storeCheckout';
+import type { ChatTurn, CheckoutResult, CheckoutTally, StorePurchase, TallyItem } from '@/types/storeCheckout';
 
 const PURCHASES_KEY = ['store_purchases'];
 
@@ -20,9 +20,17 @@ function useRefreshStore() {
 export function useConfirmPurchase() {
   const refresh = useRefreshStore();
   return useMutation({
-    mutationFn: async (body: { checkout_id: string; items: TallyItem[]; photo_url: string; cash_method?: 'Cash' | 'GCash' }): Promise<CheckoutResult> =>
+    mutationFn: async (body: { checkout_id: string; items: TallyItem[]; photo_urls: string[]; cash_method?: 'Cash' | 'GCash'; use_points?: boolean; cash_photo_url?: string; cash_image?: string }): Promise<CheckoutResult> =>
       getApiData(await apiService.post('/positive-sum/checkout/confirm', body)),
     onSuccess: result => { if (result.status === 'done') refresh(); },
+  });
+}
+
+// The cashier's words after paying.
+export function useCashierChat() {
+  return useMutation({
+    mutationFn: async (body: { chat: ChatTurn[]; said: string[]; join?: boolean }): Promise<{ reply: string; invite?: boolean }> =>
+      getApiData(await apiService.post('/positive-sum/checkout/read', body)),
   });
 }
 
@@ -38,7 +46,7 @@ export function useStorePurchases() {
 export function useUndoPurchase() {
   const refresh = useRefreshStore();
   return useMutation({
-    mutationFn: async (id: string): Promise<{ cash_record_left: boolean }> =>
+    mutationFn: async (id: string) =>
       getApiData(await apiService.post(`/positive-sum/purchases/${id}/undo`, {})),
     onSuccess: refresh,
   });

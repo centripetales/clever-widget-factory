@@ -15,11 +15,8 @@ export function StorePurchases() {
 
   const undoPurchase = async (id: string) => {
     try {
-      const { cash_record_left } = await undo.mutateAsync(id);
-      toast({
-        title: 'Purchase undone',
-        description: cash_record_left ? 'Its cash record is still in Finances. Correct it there.' : 'Stock and points are back.',
-      });
+      await undo.mutateAsync(id);
+      toast({ title: 'Purchase undone', description: 'Stock and points are back, and any cash record is removed.' });
     } catch (error) {
       toast({ title: 'Could not undo', description: error instanceof Error ? error.message : undefined, variant: 'destructive' });
     }
@@ -38,17 +35,20 @@ export function StorePurchases() {
         <ul className="space-y-3">
           {purchases.map(p => (
             <li key={p.id} className={`flex gap-3 rounded-lg border p-3 text-sm ${p.undone_at ? 'opacity-50' : ''}`}>
-              {p.photo_url && (
-                <a href={getImageUrl(p.photo_url) || p.photo_url} target="_blank" rel="noreferrer" className="shrink-0">
-                  <img src={getImageUrl(p.photo_url) || p.photo_url} alt="Evidence" className="h-16 w-16 rounded object-cover" />
-                </a>
-              )}
+              <div className="flex shrink-0 flex-col gap-1">
+                {p.photo_urls.map(url => (
+                  <a key={url} href={getImageUrl(url) || url} target="_blank" rel="noreferrer">
+                    <img src={getImageUrl(url) || url} alt="Evidence" className="h-16 w-16 rounded object-cover" />
+                  </a>
+                ))}
+              </div>
               <div className="min-w-0 flex-1">
                 <p className="font-medium">{p.buyer || 'Unknown'} · {new Date(p.captured_at).toLocaleString()}</p>
                 <p>{p.items.map(i => `${i.quantity} ${i.unit} ${i.name}`).join(', ')}</p>
                 <p className="text-muted-foreground">
                   {peso(p.points)} points{p.cash > 0 ? ` + ${peso(p.cash)} ${p.cash_method}` : ''}
                 </p>
+                {p.cash_seen && <p className="text-muted-foreground">{p.box ? `Box ${p.box}. ` : ''}Counted {peso(p.cash_counted ?? 0)}: {p.cash_seen}</p>}
                 {p.allowance !== undefined && (
                   <p className="text-muted-foreground">Allowed {peso(p.allowance)} below zero: {p.allowance_reason}</p>
                 )}

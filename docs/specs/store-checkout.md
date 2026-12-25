@@ -14,11 +14,46 @@ phone.
 4. It shows the tally. The buyer changes it by saying so. If it comes to more
    than their points, it says so lightly and asks: cover the rest with cash or
    GCash, or drop or reduce something?
-5. The buyer confirms. The purchase goes through at once.
+5. The buyer confirms, then chooses points (their balance shows), cash or
+   GCash. Cash is photographed before it goes in the box; the cashier says what
+   it sees and goes ahead only if it is enough. The purchase goes
+   through at once.
 6. The device signs the buyer out.
 
-A photo is required. Claude's reading of it is a draft; the buyer's
-confirmation decides. Review happens afterwards.
+Every item must show clearly in a photo before it can be paid for, over as many
+photos as needed. The cashier is friendly: when a photo does not match, it asks
+what happened and helps take another, and Confirm stays off until then. Claude's
+reading is a draft; the buyer corrects it. Review happens afterwards.
+
+A buyer can also add items from the product cards. That fills the same tally,
+and each item still has to show in a photo.
+
+What matters is that it is the same thing, not an exact match. When in doubt the
+buyer can explain; the cashier weighs that with their history (contributions,
+purchases that stood or were undone) and tells them why it trusts them or asks
+for more. A photo is still required.
+
+The cashier runs on Claude Sonnet 4.6 on Bedrock.
+
+On the store page, Points cannot be tapped when the balance is below the total,
+so going below zero and paying part in points are not offered there for now.
+
+Cash goes into numbered boxes 1 to 10, taken in turn; the screen names the box and
+the purchase records it.
+
+## After paying
+
+A buyer who has not joined is only invited to (fixed wording that says what is
+kept), and nothing is asked or logged. Joining is a `positive_sum.joined` row in
+`states`. For members, the cashier chats as a person: warm, unhurried, never pushy. It may offer a tea
+that is in inventory (the store is self-service),
+ask what would make life easier or what they would like in the store. It uses judgment and lets a hurried person go. The
+offers are listed in its instructions (`HOST_PROMPT`). Chats are not saved as
+observations. Both sides, and the words exchanged during checkout, are only in the
+server log ("store-chat"), which members cannot read. Each wording of the
+cashier's instructions is saved in `llm_generation_configs`, and each logged
+reply names the one it used. The cashier does not yet
+remember earlier visits.
 
 ## What a purchase records
 
@@ -33,8 +68,8 @@ One row in `states`, as Positive Sum bookkeeping already does, so no new table:
 A purchase paid fully in points makes no financial record. A part paid in cash
 or GCash makes one, for that amount only.
 
-A person's points = rewards earned − points spent. It is worked out each time,
-never stored.
+A person's points = rewards earned − points spent, one balance across all their
+organizations, spendable on any item. It is worked out each time, never stored.
 
 ## Earned trust
 
@@ -64,14 +99,13 @@ Someone who has earned it may go below zero.
    and points).
 
 To verify: a test purchase lowers the stock and the points by the tally, a
-second tap does not charge twice, and Undo restores both.
+second tap does not charge twice, and Undo restores both and removes the
+financial record of a cash or GCash sale.
 
 ## Assumptions to check
 
 - **Seller:** the organization that owns the item receives the points. A person
   who puts their own product in the store is not covered yet.
-- **Whose points:** points earned with an organization are spent only on its
-  items.
 - **Price:** one point is one peso, at the product's current price.
 
 ## To check before building
