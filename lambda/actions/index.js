@@ -9,6 +9,7 @@ const { handleReward, buildReward, withClient } = require('./reward');
 const { completeAction } = require('./completeAction');
 const { isUuid, deleteAction } = require('./deleteAction');
 const { handleTransactionAction, handleOrganizations, transactionForAction } = require('./transaction');
+const { handleCheckout } = require('./checkout');
 
 const sqs = new SQSClient({ region: 'us-west-2' });
 const EMBEDDINGS_QUEUE_URL = 'https://sqs.us-west-2.amazonaws.com/131745734428/cwf-embeddings-queue';
@@ -165,6 +166,24 @@ exports.handler = async (event) => {
           await handleReward({ httpMethod: 'POST', actionId: data.action_id, userId: auth.userId, accessibleOrgIds: orgIds, dbConfig })
             .catch(error => console.error('[TRANSACTION] rewards build not started:', error.message));
         }
+        return { statusCode, headers, body: JSON.stringify({ data }) };
+      } catch (error) {
+        if (error.statusCode) {
+          return { statusCode: error.statusCode, headers, body: JSON.stringify({ error: error.message }) };
+        }
+        throw error;
+      }
+    }
+
+    // Store checkout with points
+    if (/\/positive-sum\/(checkout|purchases)(\/|$)/.test(path)) {
+      try {
+        const { statusCode, data } = await handleCheckout({
+          httpMethod, path, dbConfig,
+          body: JSON.parse(event.body || '{}'),
+          userId: requireCognitoUserId(authContext),
+          memberOrgIds: (authContext.organization_memberships || []).map(m => m.organization_id),
+        });
         return { statusCode, headers, body: JSON.stringify({ data }) };
       } catch (error) {
         if (error.statusCode) {

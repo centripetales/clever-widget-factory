@@ -143,6 +143,8 @@ export interface MyPositiveSum {
   challenges?: Challenge[];
   // The people of this org and of the viewer's own orgs, for assigning a challenge.
   members?: { id: string; name: string | null }[];
+  // Points earned, spent at the store, and left. Missing in a copy saved before it existed.
+  points?: { earned: number; spent: number; balance: number };
 }
 
 export interface NewGoal {

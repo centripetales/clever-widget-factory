@@ -6,12 +6,14 @@ import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Badge } from '@/components/ui/badge';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Send, User, Loader2, RefreshCw, ChevronDown, ChevronUp, History } from 'lucide-react';
+import { ArrowLeft, Send, User, Loader2, RefreshCw, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, History, Plus } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { apiService, getApiData } from '@/lib/apiService';
 import { getThumbnailUrl, getImageUrl } from '@/lib/imageUtils';
 import { InventoryHistoryDialog } from '@/components/InventoryHistoryDialog';
 import { StoreCredit } from '@/components/StoreCredit';
+import { StoreCheckout } from '@/components/StoreCheckout';
+import type { TallyItem } from '@/types/storeCheckout';
 import { usePositiveSumOrgs } from '@/hooks/positiveSum/usePositiveSumOrgs';
 
 interface Message {
@@ -35,6 +37,8 @@ interface ProductInfo {
   image_url?: string;
   rentalPrice?: number;
   rentalText?: string;
+  wantedQuantity?: number; // set only in the Wanted list: how many short of the minimum
+  buyable?: boolean; // can go in the cart
 }
 
 interface Part {
@@ -52,31 +56,40 @@ interface Part {
   created_at?: string;
 }
 
+const PRODUCTS_PER_PAGE = 12;
+
 export default function SariSariChat() {
   const navigate = useNavigate();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const positiveSumOrgs = usePositiveSumOrgs();
-  // A card sign-in lands here with nowhere else to go, so there is no way back to the dashboard.
-  const fromCard = (() => { try { return sessionStorage.getItem('cwf_card_login') === '1'; } catch { return false; } })();
+  const [cart, setCart] = useState<TallyItem[]>([]);
+  const addToCart = (product: ProductInfo) => setCart(items => {
+    const found = items.find(i => i.part_id === product.id);
+    const quantity = (found?.quantity ?? 0) + 1;
+    const line = { part_id: product.id, name: product.name, unit: product.unit || '', quantity, price: product.price, total: quantity * product.price };
+    return found ? items.map(i => (i.part_id === product.id ? { ...line, shown: false } : i)) : [...items, line];
+  });
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [conversationHistory, setConversationHistory] = useState<any[]>([]);
   const [expandedCards, setExpandedCards] = useState<Set<string>>(new Set());
+  // Current page (0-based) of the product cards, keyed by message id
+  const [productPages, setProductPages] = useState<Record<string, number>>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Use TanStack Query for sellable products with caching and refresh
   const {
-    data: availableProducts = [],
+    data: availableProductsCache = [],
     isLoading: loadingProducts,
     error: productsError,
     refetch: refetchProducts
   } = useQuery({
     queryKey: ['parts', 'sellable'],
     queryFn: async (): Promise<Part[]> => {
-      const response = await apiService.get<{ data: Part[] }>('/parts/sellable');
+      const response = await apiService.get<{ data: Part[] }>('/parts/sellable?in_stock=true&limit=500');
       const sellableProducts = getApiData(response) || [];
       
       return sellableProducts;
@@ -111,7 +124,7 @@ export default function SariSariChat() {
       await refetchProducts();
       toast({
         title: "Products Refreshed",
-        description: `Found ${availableProducts.length} available items`,
+        description: `Found ${availableProductsCache.length} available items`,
       });
     } catch (error) {
       toast({
@@ -144,6 +157,8 @@ export default function SariSariChat() {
         timestamp: new Date(),
         suggestions: [
           "Show me available products",
+          "Tools for rent",
+          "Wanted",
           "What's new?"
         ]
       };
@@ -285,12 +300,26 @@ export default function SariSariChat() {
     unit: part.unit || undefined,
     current_quantity: part.current_quantity,
     image_url: part.image_url || undefined,
+    rentalPrice: part.rental_price ?? undefined,
+    rentalText: part.rental_text ?? undefined,
+    buyable: part.sellable && part.current_quantity > 0 && (part.cost_per_unit ?? 0) > 0,
   });
 
-  const handleSuggestionClick = (suggestion: string) => {
-    // Quick actions — serve from cache, no API call
+  const isAvailable = (p: Part) => p.current_quantity > 0 || p.rental_price != null;
+
+  const isWanted = (p: Part) => p.current_quantity < (p.minimum_quantity ?? 0);
+
+  const handleSuggestionClick = async (suggestion: string) => {
+    // Quick actions — serve from cache; if the list hasn't loaded yet, wait for it
+    // instead of falling through to the agent.
+    let availableProducts = availableProductsCache;
+    if ((suggestion === "Show me available products" || suggestion === "Tools for rent" || suggestion === "Wanted" || suggestion === "What's new?") && availableProducts.length === 0) {
+      try {
+        availableProducts = (await refetchProducts()).data ?? [];
+      } catch { /* fall through to the agent */ }
+    }
     if (suggestion === "Show me available products" && availableProducts.length > 0) {
-      const inStock = availableProducts.filter(p => p.current_quantity > 0).slice(0, 20);
+      const inStock = availableProducts.filter(isAvailable);
       const userMsg: Message = {
         id: `user-${Date.now()}`,
         role: 'user',
@@ -304,7 +333,55 @@ export default function SariSariChat() {
         timestamp: new Date(),
         products: inStock.map(partToProductInfo),
         showProductCards: true,
-        suggestions: ["What's new?", "Tell me about a product"],
+        suggestions: ["Tools for rent", "Wanted", "What's new?", "Tell me about a product"],
+      };
+      setMessages(prev => [...prev, userMsg, agentMsg]);
+      return;
+    }
+
+    if (suggestion === "Tools for rent" && availableProducts.length > 0) {
+      const rentals = availableProducts.filter(p => p.rental_price != null);
+      const userMsg: Message = {
+        id: `user-${Date.now()}`,
+        role: 'user',
+        content: suggestion,
+        timestamp: new Date(),
+      };
+      const agentMsg: Message = {
+        id: `agent-${Date.now()}`,
+        role: 'agent',
+        content: rentals.length > 0
+          ? `We have ${rentals.length} item${rentals.length === 1 ? '' : 's'} for rent:`
+          : "Nothing is listed for rent right now.",
+        timestamp: new Date(),
+        products: rentals.length > 0 ? rentals.map(partToProductInfo) : undefined,
+        showProductCards: rentals.length > 0,
+        suggestions: ["Show me available products", "Wanted", "What's new?"],
+      };
+      setMessages(prev => [...prev, userMsg, agentMsg]);
+      return;
+    }
+
+    if (suggestion === "Wanted" && availableProducts.length > 0) {
+      const wanted = availableProducts.filter(isWanted);
+      const userMsg: Message = {
+        id: `user-${Date.now()}`,
+        role: 'user',
+        content: suggestion,
+        timestamp: new Date(),
+      };
+      const agentMsg: Message = {
+        id: `agent-${Date.now()}`,
+        role: 'agent',
+        content: wanted.length > 0
+          ? "The store is looking for these:"
+          : "The store isn't looking for anything right now.",
+        timestamp: new Date(),
+        products: wanted.length > 0
+          ? wanted.map(p => ({ ...partToProductInfo(p), rentalPrice: undefined, wantedQuantity: p.minimum_quantity! - p.current_quantity }))
+          : undefined,
+        showProductCards: wanted.length > 0,
+        suggestions: ["Show me available products", "Tools for rent", "What's new?"],
       };
       setMessages(prev => [...prev, userMsg, agentMsg]);
       return;
@@ -314,7 +391,7 @@ export default function SariSariChat() {
       const thirtyDaysAgo = new Date();
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
       const newProducts = availableProducts.filter(p =>
-        p.current_quantity > 0 && p.created_at && new Date(p.created_at) >= thirtyDaysAgo
+        isAvailable(p) && p.created_at && new Date(p.created_at) >= thirtyDaysAgo
       );
       const userMsg: Message = {
         id: `user-${Date.now()}`,
@@ -331,7 +408,7 @@ export default function SariSariChat() {
         timestamp: new Date(),
         products: newProducts.length > 0 ? newProducts.map(partToProductInfo) : undefined,
         showProductCards: newProducts.length > 0,
-        suggestions: ["Show me available products", "Tell me about a product"],
+        suggestions: ["Show me available products", "Tools for rent", "Wanted", "Tell me about a product"],
       };
       setMessages(prev => [...prev, userMsg, agentMsg]);
       return;
@@ -442,34 +519,33 @@ export default function SariSariChat() {
       <header className="border-b bg-card">
         <div className="flex items-center justify-between p-4">
           <div className="flex items-center gap-4">
-            {!fromCard && (
-              <Button
-                onClick={() => navigate('/dashboard')}
-                variant="outline"
-                size="icon"
-                className="shrink-0"
-                aria-label="Back to Dashboard"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </Button>
-            )}
+            <Button
+              onClick={() => navigate('/dashboard')}
+              variant="outline"
+              size="icon"
+              className="shrink-0"
+              aria-label="Back to Dashboard"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </Button>
             <div className="min-w-0">
               <h1 className="text-2xl font-bold flex items-center gap-2">
                 <img src="/stargazer-farm-logo.svg" alt="Stargazer Farm" className="h-6 w-6" />
                 Stargazer Farm
               </h1>
-              {positiveSumOrgs.map(org => (
-                <StoreCredit key={org.id} orgId={org.id} orgName={positiveSumOrgs.length > 1 ? org.name : ''} />
-              ))}
+              {/* Points are one balance, so it shows once. */}
+              {positiveSumOrgs[0] && <StoreCredit orgId={positiveSumOrgs[0].id} />}
             </div>
           </div>
+          <StoreCheckout items={cart} setItems={setCart}
+            imageOf={partId => availableProductsCache.find(p => p.id === partId)?.image_url} />
         </div>
       </header>
 
       {/* Chat Interface */}
       <main className="flex flex-col h-[calc(100vh-80px)]">
         {/* Messages Area */}
-        <ScrollArea className="flex-1 p-4">
+        <ScrollArea className="flex-1 p-4 [&>[data-orientation=vertical]]:hidden">
           <div className="max-w-4xl mx-auto space-y-4">
             {messages.map((message) => (
               <div
@@ -527,9 +603,15 @@ export default function SariSariChat() {
                     )}
 
                     {/* Product cards — only for local shortcut messages */}
-                    {message.showProductCards && message.products && message.products.length > 0 && (
+                    {message.showProductCards && message.products && message.products.length > 0 && (() => {
+                      const totalPages = Math.ceil(message.products!.length / PRODUCTS_PER_PAGE);
+                      const page = Math.min(productPages[message.id] ?? 0, totalPages - 1);
+                      const pageProducts = message.products!.slice(page * PRODUCTS_PER_PAGE, (page + 1) * PRODUCTS_PER_PAGE);
+                      const goToPage = (n: number) => setProductPages(prev => ({ ...prev, [message.id]: n }));
+                      return (
+                      <div className="space-y-2">
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        {message.products.map((product) => {
+                        {pageProducts.map((product) => {
                           const isExpanded = expandedCards.has(product.id);
                           const toggleExpand = () => {
                             setExpandedCards(prev => {
@@ -539,14 +621,18 @@ export default function SariSariChat() {
                               return next;
                             });
                           };
+                          const isRental = product.rentalPrice !== undefined;
                           return (
-                          <Card key={product.id} className="border overflow-hidden cursor-pointer" onClick={toggleExpand}>
+                          <Card key={product.id} className={`border overflow-hidden cursor-pointer ${isRental ? 'border-amber-400 border-2' : ''}`} onClick={toggleExpand}>
                             <CardContent className="p-0">
                               <div className="p-3 pb-1 flex justify-between items-center">
                                 <h4 className="font-medium text-sm">{product.name}</h4>
                                 {isExpanded ? <ChevronUp className="h-3 w-3 text-muted-foreground" /> : <ChevronDown className="h-3 w-3 text-muted-foreground" />}
                               </div>
-                              <div className="w-full h-32 bg-gradient-to-br from-green-50 to-green-100 flex items-center justify-center overflow-hidden">
+                              <div className={`relative w-full h-32 bg-gradient-to-br ${isRental ? 'from-amber-50 to-amber-100' : 'from-green-50 to-green-100'} flex items-center justify-center overflow-hidden`}>
+                                {isRental && (
+                                  <Badge className="absolute top-2 left-2 bg-amber-500 text-white hover:bg-amber-500">For rent</Badge>
+                                )}
                                 {product.image_url ? (
                                   <img 
                                     src={getThumbnailUrl(product.image_url) || ''}
@@ -563,14 +649,32 @@ export default function SariSariChat() {
                                 )}
                               </div>
                               <div className="p-3 pt-2 pb-2">
-                                {(product.price > 0 || product.rentalPrice === undefined) && (
-                                  <span className="text-xs text-muted-foreground">
-                                    ₱{product.price.toFixed(2)}{product.unit ? `/${product.unit}` : ''}
+                                {product.wantedQuantity !== undefined ? (
+                                  <span className="text-sm font-medium">
+                                    Wanted: {Number(product.wantedQuantity.toFixed(3))} {product.unit}
                                   </span>
+                                ) : (product.price > 0 || product.rentalPrice === undefined) && (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs text-muted-foreground">
+                                      ₱{product.price.toFixed(2)}{product.unit ? `/${product.unit}` : ''}
+                                    </span>
+                                    {product.buyable && (() => {
+                                      const inCart = cart.find(i => i.part_id === product.id)?.quantity;
+                                      return (
+                                        <button type="button" aria-label={`Add ${product.name} to cart`}
+                                          className="flex items-center gap-1 rounded px-1 text-xs text-muted-foreground hover:text-foreground"
+                                          onClick={(e) => { e.stopPropagation(); addToCart(product); }}>
+                                          {inCart && <span className="font-semibold text-foreground">{inCart}</span>}
+                                          <Plus className="h-4 w-4" />
+                                        </button>
+                                      );
+                                    })()}
+                                  </div>
                                 )}
                                 {product.rentalPrice !== undefined && (
-                                  <span className="text-xs text-muted-foreground block">
-                                    Rent ₱{product.rentalPrice.toFixed(2)}/day
+                                  <span className="block text-amber-700 dark:text-amber-400">
+                                    <span className="text-base font-semibold">₱{product.rentalPrice.toFixed(2)}</span>
+                                    <span className="text-xs"> / day</span>
                                   </span>
                                 )}
                               </div>
@@ -595,7 +699,24 @@ export default function SariSariChat() {
                           );
                         })}
                       </div>
-                    )}
+                      {totalPages > 1 && (
+                        <div className="flex items-center justify-between">
+                          <Button size="sm" variant="outline" className="h-7 text-xs" disabled={page === 0} onClick={() => goToPage(page - 1)}>
+                            <ChevronLeft className="h-3 w-3 mr-1" />
+                            Previous
+                          </Button>
+                          <span className="text-xs text-muted-foreground">
+                            Page {page + 1} of {totalPages} · {message.products!.length} products
+                          </span>
+                          <Button size="sm" variant="outline" className="h-7 text-xs" disabled={page >= totalPages - 1} onClick={() => goToPage(page + 1)}>
+                            Next
+                            <ChevronRight className="h-3 w-3 ml-1" />
+                          </Button>
+                        </div>
+                      )}
+                      </div>
+                      );
+                    })()}
 
                     {/* Suggestions */}
                     {message.suggestions && message.suggestions.length > 0 && (
@@ -665,7 +786,7 @@ export default function SariSariChat() {
             <p className="text-xs text-muted-foreground mt-2 text-center">
               {loadingProducts 
                 ? 'Loading products...' 
-                : `Showing ${availableProducts.length} available products from your inventory${productsError ? ' (Error - click refresh)' : ''}`
+                : `Showing ${availableProductsCache.filter(isAvailable).length} available products from your inventory${productsError ? ' (Error - click refresh)' : ''}`
               }
             </p>
           </div>

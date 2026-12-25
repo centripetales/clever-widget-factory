@@ -2,6 +2,8 @@ import type { MyPositiveSum } from '@/types/positiveSum';
 
 // What a person has earned across every offer they can see, closed ones included: what they earned there stays.
 export function positiveSumBalance(data: MyPositiveSum, userId: string): number {
+  // The service counts it, less what was spent at the store.
+  if (data.points) return data.points.balance;
   const rewards = [
     ...(data.offers ?? []).flatMap(o => o.rewards),
     ...data.goals.flatMap(g => g.rewards ?? []),

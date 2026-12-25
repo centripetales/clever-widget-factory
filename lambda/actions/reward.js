@@ -260,18 +260,19 @@ function statedBy(option, observations, people) {
   return [...new Set(authors)].map(id => people.find(p => p.user_id === id)?.name).filter(Boolean);
 }
 
-async function invokeModel(userPrompt, { system = SYSTEM_PROMPT, tool = TOOL, inference = INFERENCE_CONFIG } = {}) {
+async function invokeModel(userPrompt, { system = SYSTEM_PROMPT, tool = TOOL, inference = INFERENCE_CONFIG, modelId = MODEL_ID } = {}) {
   const body = {
     anthropic_version: 'bedrock-2023-05-31',
     max_tokens: inference.max_tokens,
     output_config: { effort: inference.effort },
     system,
-    messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }],
+    // A string, or content blocks (e.g. a picture and text).
+    messages: [{ role: 'user', content: Array.isArray(userPrompt) ? userPrompt : [{ type: 'text', text: userPrompt }] }],
     tools: [tool],
     tool_choice: { type: 'auto' },
   };
   const response = await bedrock.send(new InvokeModelCommand({
-    modelId: MODEL_ID, contentType: 'application/json', accept: 'application/json', body: JSON.stringify(body),
+    modelId, contentType: 'application/json', accept: 'application/json', body: JSON.stringify(body),
   }));
   const parsed = JSON.parse(new TextDecoder().decode(response.body));
   const toolUse = (parsed.content || []).find(c => c.type === 'tool_use' && c.name === tool.name);
