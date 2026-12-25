@@ -75,6 +75,16 @@ const cents = (n) => Math.round(Number(n) * 100);
 const AMOUNT_PAID =
   ' (SELECT -SUM(p.amount) FROM financial_records p WHERE p.payment_for = fr.id) AS amount_paid';
 
+// An expense with photos and no purchases: something for a person to look into
+const ITEMS_NOT_READ =
+  ' (fr.amount > 0' +
+  '   AND EXISTS (SELECT 1 FROM state_photos sp WHERE sp.state_id = s.id)' +
+  '   AND NOT EXISTS (SELECT 1 FROM financial_record_purchases fp WHERE fp.financial_record_id = fr.id)) AS items_not_read';
+
+// What the purchases add up to (null when there are none), to compare with the record's amount
+const PURCHASES_TOTAL =
+  ' (SELECT SUM(fp.amount) FROM financial_record_purchases fp WHERE fp.financial_record_id = fr.id) AS purchases_total';
+
 async function paidOn(db, saleId, exceptId = null) {
   const result = await db.query(
     'SELECT COALESCE(-SUM(amount), 0) AS paid FROM financial_records WHERE payment_for = $1 AND id IS DISTINCT FROM $2',
@@ -434,7 +444,9 @@ async function listRecords(queryParams, authContext) {
   const recordsQuery = pool.query(
     'SELECT fr.*, s.state_text AS description, s.id AS state_id,' +
     ' COALESCE(om.full_name, \'Unknown\') AS created_by_name,' +
-    AMOUNT_PAID +
+    AMOUNT_PAID + ',' +
+    ITEMS_NOT_READ + ',' +
+    PURCHASES_TOTAL +
     ' FROM financial_records fr' +
     DESCRIPTION_STATE_JOIN +
     ' LEFT JOIN organization_members om' +
@@ -947,13 +959,13 @@ const ASSETS_BUCKET_URL = 'https://cwf-dev-assets.s3.us-west-2.amazonaws.com';
 
 // What produced a perspective is kept with it: this model and these instructions (a new
 // version when they change) are an llm_generation_configs row each perspective points to.
-const EXTRACT_VERSION = 'expense-photos-v4';
+const EXTRACT_VERSION = 'expense-photos-v5';
 const UNKNOWN_VENDOR_NAME = 'Unknown vendor';
 // Looks things up on the web (Bedrock's web grounding), cheapest model that has it
 const WEB_LOOKUP_MODEL_ID = 'us.amazon.nova-2-lite-v1:0';
 const EXTRACT_INFERENCE = { maxTokens: 1000, temperature: 0 };
 const EXTRACT_SYSTEM_PROMPT = `You read the photos attached to a financial record in the Philippines (amounts in ₱ pesos). You are given the person's description of it, the record's total, the machines we track (each with its meter) and our policies.
-Purchases: read the purchase lines from the receipt. Use the description only as context to help read unclear handwriting: the receipt is the source. Each line: purchase_text is the item as named, with any detail from the description that identifies it (e.g. the type of cement); quantity and unit as written; amount is the line's total price; unit_price only if written. Use null for what is not written. If the receipt shows only a total and no lines, give one line for the whole expense: the item the description names, with the record's total as its amount.
+Purchases: read the purchase lines from the receipt. Use the description only as context to help read unclear handwriting: the receipt is the source. Each line: purchase_text is the item as named, with any detail from the description that identifies it (e.g. the type of cement); quantity and unit as written; amount is the line's total price; unit_price only if written. Use null for what is not written. If the receipt shows only a total and no lines, and the description names one specific thing (e.g. gasoline, rice), give one line for it with the record's total as its amount. Never make a line for a category or a mix (e.g. food ingredients, groceries, vegetables), and never take lines from the description alone: if you cannot read the lines, purchases is empty.
 Fuel: if this is fuel bought for one of the machines, fuel gives machine_id (chosen from the description and the photos), meter_reading, liters and octane; otherwise fuel is null. meter_reading is the machine's meter reading in the unit given (for an odometer, whole kilometers: leave out a last digit shown separately in a box or a different colour, that is tenths). liters is the amount dispensed, from the pump display or the receipt's quantity written with its decimals. Each is taken from the photos (null when not visible). octane is the grade shown, if any.
 Observed: report only what you can see in the photos, it is not a judgement. odometer is true if a photo shows a machine's meter, receipt if one shows a receipt, pump if one shows the pump's display. false means not observed.
 Vendor: vendor.organization_id is the id of the vendor from the list whose business name is printed on the receipt as the seller (the same business, even if abbreviated); null if the receipt does not clearly name one of them. Do not guess. vendor.printed_name is the seller's name as printed, or null.
@@ -1071,6 +1083,11 @@ Policies: ${JSON.stringify(policies.map((policy) => ({ id: policy.id, title: pol
       unit_price: isNumber(purchase.unit_price) && purchase.unit_price >= 0 ? purchase.unit_price : null,
       amount: purchase.amount
     }));
+  // A reading that saves nothing, or drops lines (e.g. no amount), would otherwise pass without a trace
+  const linesRead = Array.isArray(parsed.purchases) ? parsed.purchases.length : 0;
+  if (purchases.length === 0 || purchases.length < linesRead) {
+    console.warn('Purchase lines not read:', JSON.stringify({ recordId: excludeRecordId, kept: purchases.length, read: parsed.purchases ?? null, observed: parsed.observed ?? null }));
+  }
 
   const fuel = machines.length > 0 ? await fuelFill(parsed.fuel, machines, excludeRecordId, transactionDate) : null;
   const followed = policies

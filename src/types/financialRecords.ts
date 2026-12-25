@@ -98,6 +98,10 @@ export interface FinancialRecord {
   payment_for?: string | null;
   /** What has been paid on a Credit sale (null when nothing yet) */
   amount_paid?: number | string | null;
+  /** An expense with photos and no purchases (list only) */
+  items_not_read?: boolean;
+  /** What the purchases add up to, null when there are none (list only) */
+  purchases_total?: number | string | null;
   payments?: RelatedRecord[];
   sale?: RelatedRecord | null;
   created_at: string;
