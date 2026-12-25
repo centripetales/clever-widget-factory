@@ -18,7 +18,7 @@ export interface FinancialRecordPerspective {
   content: {
     vehicle: { id: string; name: string } | null;
     odometer: { observed: boolean; reading: number | null };
-    receipt: { observed: boolean; purchases: { purchase_text: string; amount: number }[] };
+    receipt: { observed: boolean; kind?: 'printed' | 'handwritten' | null; purchases: { purchase_text: string; amount: number }[] };
     pump: { observed: boolean; liters: number | null; octane: string | null };
     policy_ids: string[];
   };
