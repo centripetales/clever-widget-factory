@@ -949,28 +949,29 @@ async function getPurchases(recordId, { organizationId }) {
 
 const isNumber = (n) => typeof n === 'number' && Number.isFinite(n);
 
-// The cheapest Bedrock model that read both test photos correctly (a handwritten
-// receipt, and a receipt with the odometer in the same photo). Nova Lite and Nova 2
-// Lite misread a line or the odometer; every model fails without the description.
-const EXTRACT_MODEL_ID = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+// Chosen on 12 of our expense photos (Dec 2026): its lines added up to the total as often as Claude
+// Sonnet's (7) at about a sixth of the price, ahead of Haiku (2). It is not exact: check what it reads.
+const EXTRACT_MODEL_ID = 'moonshotai.kimi-k2.5';
+// Matching a line to a vendor's part is a text question, and the small model does
+const MATCH_MODEL_ID = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
 const bedrock = new BedrockRuntimeClient({ region: 'us-west-2' });
 const MAX_EXTRACT_PHOTOS = 4;
 const ASSETS_BUCKET_URL = 'https://cwf-dev-assets.s3.us-west-2.amazonaws.com';
 
 // What produced a perspective is kept with it: this model and these instructions (a new
 // version when they change) are an llm_generation_configs row each perspective points to.
-const EXTRACT_VERSION = 'expense-photos-v5';
+const EXTRACT_VERSION = 'expense-photos-v6';
 const UNKNOWN_VENDOR_NAME = 'Unknown vendor';
 // Looks things up on the web (Bedrock's web grounding), cheapest model that has it
 const WEB_LOOKUP_MODEL_ID = 'us.amazon.nova-2-lite-v1:0';
-const EXTRACT_INFERENCE = { maxTokens: 1000, temperature: 0 };
+const EXTRACT_INFERENCE = { maxTokens: 2000, temperature: 0 };
 const EXTRACT_SYSTEM_PROMPT = `You read the photos attached to a financial record in the Philippines (amounts in ₱ pesos). You are given the person's description of it, the record's total, the machines we track (each with its meter) and our policies.
-Purchases: read the purchase lines from the receipt. Use the description only as context to help read unclear handwriting: the receipt is the source. Each line: purchase_text is the item as named, with any detail from the description that identifies it (e.g. the type of cement); quantity and unit as written; amount is the line's total price; unit_price only if written. Use null for what is not written. If the receipt shows only a total and no lines, and the description names one specific thing (e.g. gasoline, rice), give one line for it with the record's total as its amount. Never make a line for a category or a mix (e.g. food ingredients, groceries, vegetables), and never take lines from the description alone: if you cannot read the lines, purchases is empty.
+Purchases: read the purchase lines from the receipt. A handwritten list of items with prices, on any paper and with or without a seller's name, is a receipt: read every line. Use the description only as context to help read unclear handwriting: the receipt is the source. Each line: purchase_text is the item as named, with any detail from the description that identifies it (e.g. the type of cement); quantity and unit as written; amount is the line's total price; unit_price only if written. Use null for what is not written. If the receipt shows only a total and no lines, and the description names one specific thing (e.g. gasoline, rice), give one line for it with the record's total as its amount. Never make a line for a category or a mix (e.g. food ingredients, groceries, vegetables), and never take lines from the description alone: if you cannot read the lines, purchases is empty.
 Fuel: if this is fuel bought for one of the machines, fuel gives machine_id (chosen from the description and the photos), meter_reading, liters and octane; otherwise fuel is null. meter_reading is the machine's meter reading in the unit given (for an odometer, whole kilometers: leave out a last digit shown separately in a box or a different colour, that is tenths). liters is the amount dispensed, from the pump display or the receipt's quantity written with its decimals. Each is taken from the photos (null when not visible). octane is the grade shown, if any.
-Observed: report only what you can see in the photos, it is not a judgement. odometer is true if a photo shows a machine's meter, receipt if one shows a receipt, pump if one shows the pump's display. false means not observed.
+Observed: report only what you can see in the photos, it is not a judgement. odometer is true if a photo shows a machine's meter, receipt if one shows a receipt, pump if one shows the pump's display. false means not observed. receipt_kind is "handwritten" when the receipt's item lines are written by hand (including on a printed form or pad), "printed" when a machine printed them, and null when there is no receipt.
 Vendor: vendor.organization_id is the id of the vendor from the list whose business name is printed on the receipt as the seller (the same business, even if abbreviated); null if the receipt does not clearly name one of them. Do not guess. vendor.printed_name is the seller's name as printed, or null.
 Policies: policy_ids lists each policy whose title or text describes what this record is (for example, fuel bought for one of the machines follows a policy about fueling a vehicle); none if no policy applies.
-Reply with JSON only: {"purchases":[{"purchase_text":string,"quantity":number|null,"unit":string|null,"unit_price":number|null,"amount":number}],"fuel":{"machine_id":string|null,"meter_reading":number|null,"liters":number|null,"octane":string|null}|null,"observed":{"odometer":boolean,"receipt":boolean,"pump":boolean},"vendor":{"organization_id":string|null,"printed_name":string|null},"policy_ids":[string]}`;
+Reply with JSON only: {"purchases":[{"purchase_text":string,"quantity":number|null,"unit":string|null,"unit_price":number|null,"amount":number}],"fuel":{"machine_id":string|null,"meter_reading":number|null,"liters":number|null,"octane":string|null}|null,"observed":{"odometer":boolean,"receipt":boolean,"receipt_kind":"printed"|"handwritten"|null,"pump":boolean},"vendor":{"organization_id":string|null,"printed_name":string|null},"policy_ids":[string]}`;
 const EXPENSE_PHOTOS_PERSPECTIVE = 'EXPENSE_PHOTOS';
 
 // The model takes images up to 5 MB once they are base64-encoded (a third larger), so about 3.9 MB as they are, and a
@@ -1099,7 +1100,8 @@ Policies: ${JSON.stringify(policies.map((policy) => ({ id: policy.id, title: pol
     printed_name: typeof printed.printed_name === 'string' && printed.printed_name.trim() ? printed.printed_name.trim() : null
   };
   const seen = parsed.observed || {};
-  const observed = { odometer: seen.odometer === true, receipt: seen.receipt === true, pump: seen.pump === true };
+  const receiptKind = ['printed', 'handwritten'].includes(seen.receipt_kind) ? seen.receipt_kind : null;
+  const observed = { odometer: seen.odometer === true, receipt: seen.receipt === true, receipt_kind: receiptKind, pump: seen.pump === true };
 
   // The vehicles are listed too, so the person can correct which one it was
   return {
@@ -1137,7 +1139,7 @@ async function readRecordPhotos(recordId, organizationId) {
   await saveExpensePerspective(stateId, {
     vehicle: result.fuel ? { id: result.fuel.machine.id, name: result.fuel.machine.name.trim() } : null,
     odometer: { observed: result.observed.odometer, reading: isNumber(raw.meter_reading) ? raw.meter_reading : null },
-    receipt: { observed: result.observed.receipt, purchases: result.purchases },
+    receipt: { observed: result.observed.receipt, kind: result.observed.receipt_kind, purchases: result.purchases },
     pump: { observed: result.observed.pump, liters: isNumber(raw.liters) ? raw.liters : null, octane: typeof raw.octane === 'string' && raw.octane.trim() ? raw.octane.trim() : null },
     vendor: result.vendor,
     policy_ids: result.policies.map((policy) => policy.id)
@@ -1269,7 +1271,7 @@ async function matchVendorPart(line, vendorId, organizationId) {
   if (candidates.length === 0) return null;
 
   const reply = await bedrock.send(new ConverseCommand({
-    modelId: EXTRACT_MODEL_ID,
+    modelId: MATCH_MODEL_ID,
     system: [{ text: SAME_PRODUCT_PROMPT }],
     messages: [{ role: 'user', content: [{ text: `Receipt line: ${JSON.stringify(line.purchase_text)}${line.unit ? `, sold by the ${line.unit}` : ''}\nVendor parts: ${JSON.stringify(candidates.map((c) => ({ part_id: c.id, name: c.name, description: c.description, unit: c.unit })))}` }] }],
     inferenceConfig: { maxTokens: 100, temperature: 0 }
