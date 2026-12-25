@@ -62,10 +62,11 @@ export default function ItemizationChart({ selectedUsers }: ItemizationChartProp
 
   return (
     <Card>
-      <CardHeader className="text-center">
-        <CardTitle>Receipt Itemization</CardTitle>
+      {/* The picker shares the title's row: title centered on wide screens, side by side on phones */}
+      <CardHeader className="relative flex-row items-center justify-between gap-2 space-y-0 sm:justify-center">
+        <CardTitle className="text-lg sm:text-2xl">Receipt Itemization</CardTitle>
         <Select value={timeFrame} onValueChange={(value) => { setTimeFrame(value); setPicked(null); }}>
-          <SelectTrigger className="mx-auto w-[120px] h-9 text-xs" aria-label="Time frame">
+          <SelectTrigger className="h-9 w-[110px] shrink-0 text-xs sm:absolute sm:right-6" aria-label="Time frame">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -90,7 +91,8 @@ export default function ItemizationChart({ selectedUsers }: ItemizationChartProp
                   label={{ value: 'Expenses', angle: -90, position: 'insideLeft', offset: 10, style: { fontSize: 12, textAnchor: 'middle' } }}
                 />
                 <Tooltip labelFormatter={(week: string) => `Week of ${weekLabel(week)}`} />
-                <Legend />
+                {/* Above the plot, so that wrapping on a phone cannot cover the week labels */}
+                <Legend verticalAlign="top" wrapperStyle={{ fontSize: 12, paddingBottom: 8 }} />
                 {present.map(({ key, label, color }) => (
                   <Bar
                     key={key}

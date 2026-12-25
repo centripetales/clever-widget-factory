@@ -2,11 +2,11 @@ import { format, parseISO, startOfWeek } from 'date-fns';
 import type { FinancialRecord } from '@/types/financialRecords';
 
 export const ITEMIZATION_GROUPS = [
-  { key: 'full', label: '100% itemized', color: 'hsl(145, 85%, 35%)' },
-  { key: 'notRead', label: 'Items not read', color: 'hsl(35, 95%, 40%)' },
-  { key: 'under', label: 'Under 100%', color: 'hsl(220, 90%, 45%)' },
-  { key: 'over', label: 'Over 100%', color: 'hsl(345, 90%, 45%)' },
-  { key: 'noPhoto', label: 'No photo, no items', color: 'hsl(270, 85%, 50%)' },
+  { key: 'full', label: '100% itemized', color: '#4f46e5' },
+  { key: 'notRead', label: 'Items not read', color: '#00e5ff' },
+  { key: 'under', label: 'Under 100%', color: '#3b82f6' },
+  { key: 'over', label: 'Over 100%', color: '#a855f7' },
+  { key: 'noPhoto', label: 'No photo, no items', color: '#f59e0b' },
 ] as const;
 
 export type ItemizationGroup = (typeof ITEMIZATION_GROUPS)[number]['key'];

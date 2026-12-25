@@ -5,7 +5,6 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, TrendingUp, Users, BarChart3 } from 'lucide-react';
 import { AttributeFilters } from '@/components/AttributeFilters';
-import { ScoredActionsList } from '@/components/ScoredActionsList';
 import InventoryTrackingChart from '@/components/InventoryTrackingChart';
 import InventoryUsageHeatmap from '@/components/InventoryUsageHeatmap';
 import ActionUpdatesChart from '@/components/ActionUpdatesChart';
@@ -230,9 +229,6 @@ export default function AnalyticsDashboard() {
 
         {/* Charts — full width */}
         <div className="space-y-6">
-          {/* Scored Actions List */}
-          <ScoredActionsList scoredActions={scoredActions} isLoading={isLoadingScoredActions} />
-
           {/* Inventory Tracking: toggle between stacked chart and heatmap */}
           <div className="flex items-center justify-between">
             <div className="text-sm text-muted-foreground">Inventory Tracking View</div>
