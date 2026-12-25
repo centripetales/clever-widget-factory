@@ -266,7 +266,8 @@ async function invokeModel(userPrompt, { system = SYSTEM_PROMPT, tool = TOOL, in
     max_tokens: inference.max_tokens,
     output_config: { effort: inference.effort },
     system,
-    messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }],
+    // A string, or content blocks (e.g. a picture and text).
+    messages: [{ role: 'user', content: Array.isArray(userPrompt) ? userPrompt : [{ type: 'text', text: userPrompt }] }],
     tools: [tool],
     tool_choice: { type: 'auto' },
   };

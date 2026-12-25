@@ -30,6 +30,8 @@ const STATE_TYPES = {
   OPPORTUNITY_COSTS: 'positive_sum.opportunity_costs',
   // A person agreed that what they share through Positive Sum goes to the offers it fits.
   SHARING_AGREEMENT: 'positive_sum.sharing_agreement',
+  // A store purchase paid with points (see checkout.js).
+  PURCHASE: 'positive_sum.purchase',
 };
 
 // Open desired states and options not yet chosen stay out of normal action lists,

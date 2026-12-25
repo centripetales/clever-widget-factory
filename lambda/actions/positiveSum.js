@@ -101,7 +101,55 @@ async function loadRecords(client, orgIds) {
     .map(r => ({ person: r.captured_by, agreed_at: r.captured_at }))
     .sort((a, b) => new Date(a.agreed_at) - new Date(b.agreed_at))
     .filter((a, i, all) => all.findIndex(other => other.person === a.person) === i);
-  return { contexts, approvals, passes, lists, collaborations, rewards, acceptances, agreements };
+  const purchases = ofType(STATE_TYPES.PURCHASE).map(r => ({ ...r.data, buyer: r.captured_by, organization_id: r.organization_id }));
+  return { contexts, approvals, passes, lists, collaborations, rewards, acceptances, agreements, purchases };
+}
+
+// The observations on rewarded actions, which the rewards are counted from.
+async function loadRewarded(client, actionIds) {
+  if (actionIds.length === 0) return [];
+  const { rows } = await client.query(
+    `SELECT sl.entity_id AS action_id, s.id, s.captured_by::text AS person, s.created_at, s.updated_at, s.state_text AS text,
+            EXISTS (SELECT 1 FROM state_photos sp WHERE sp.state_id = s.id) AS has_photo,
+            (SELECT json_agg(json_build_object('url', sp.photo_url, 'description', COALESCE(sp.photo_description, ''))
+                             ORDER BY sp.photo_order)
+               FROM state_photos sp WHERE sp.state_id = s.id) AS photos,
+            EXISTS (SELECT 1 FROM pending_perspectives pp WHERE pp.state_id = s.id) AS queued,
+            r.content AS reading, r.created_at AS read_at
+       FROM state_links sl JOIN states s ON s.id = sl.state_id
+       LEFT JOIN LATERAL (
+         SELECT sp.content, sp.created_at FROM state_perspectives sp
+          WHERE sp.state_id = s.id AND sp.perspective_type = 'OFFERS' AND sp.status = 'SUCCESS'
+          ORDER BY sp.created_at DESC LIMIT 1
+       ) r ON true
+      WHERE sl.entity_type = 'action' AND sl.entity_id = ANY($1::uuid[])
+        AND COALESCE(s.state_text, '') NOT LIKE $2`,
+    [actionIds, `${STATE_PREFIX}%`]
+  );
+  return rows;
+}
+
+// A person's points across these records: what every reward, closed ones
+// included, has counted for them, less what they spent at the store.
+function pointsFrom(records, onRewarded, userId) {
+  const person = String(userId);
+  const earned = records.rewards.reduce((sum, r) => {
+    const tally = r.prompt
+      ? offerTally(r, records.agreements, onRewarded, {})
+      : rewardTally(r, records.acceptances, onRewarded, {});
+    return sum + (tally.find(t => t.id === person)?.php ?? 0);
+  }, 0);
+  const spent = records.purchases
+    .filter(p => p.buyer === person && !p.undone_at)
+    .reduce((sum, p) => sum + p.points, 0);
+  return { earned, spent, balance: Math.round((earned - spent) * 100) / 100 };
+}
+
+// A person's points with one organization.
+async function orgPoints(client, userId, orgId, records = null) {
+  const found = records || await loadRecords(client, [orgId]);
+  const onRewarded = await loadRewarded(client, [...new Set(found.rewards.map(r => r.action_id))]);
+  return pointsFrom(found, onRewarded, userId);
 }
 
 async function insertRecord(client, { organizationId, userId, type, payload, links }) {
@@ -862,24 +910,7 @@ async function handlePositiveSum({ event, authContext, dbConfig, queueEmbedding,
       // qualifying observations each person who accepted it has made, and what
       // that has earned. Counted here, not stored.
       const rewardedIds = [...new Set(records.rewards.map(r => r.action_id))];
-      const { rows: onRewarded } = rewardedIds.length === 0 ? { rows: [] } : await client.query(
-        `SELECT sl.entity_id AS action_id, s.id, s.captured_by::text AS person, s.created_at, s.updated_at, s.state_text AS text,
-                EXISTS (SELECT 1 FROM state_photos sp WHERE sp.state_id = s.id) AS has_photo,
-                (SELECT json_agg(json_build_object('url', sp.photo_url, 'description', COALESCE(sp.photo_description, ''))
-                                 ORDER BY sp.photo_order)
-                   FROM state_photos sp WHERE sp.state_id = s.id) AS photos,
-                EXISTS (SELECT 1 FROM pending_perspectives pp WHERE pp.state_id = s.id) AS queued,
-                r.content AS reading, r.created_at AS read_at
-           FROM state_links sl JOIN states s ON s.id = sl.state_id
-           LEFT JOIN LATERAL (
-             SELECT sp.content, sp.created_at FROM state_perspectives sp
-              WHERE sp.state_id = s.id AND sp.perspective_type = 'OFFERS' AND sp.status = 'SUCCESS'
-              ORDER BY sp.created_at DESC LIMIT 1
-           ) r ON true
-          WHERE sl.entity_type = 'action' AND sl.entity_id = ANY($1::uuid[])
-            AND COALESCE(s.state_text, '') NOT LIKE $2`,
-        [rewardedIds, `${STATE_PREFIX}%`]
-      );
+      const onRewarded = await loadRewarded(client, rewardedIds);
       const earnerNames = await loadNames(client, [...records.acceptances, ...records.agreements].map(a => a.person));
       const agreed = records.agreements.some(a => a.person === String(userId));
       const read = r => {
@@ -920,7 +951,8 @@ async function handlePositiveSum({ event, authContext, dbConfig, queueEmbedding,
         .filter(o => o.rewards.length > 0);
       // The people of these orgs and of the viewer's own orgs: who a challenge can be assigned to.
       const members = await loadMembers(client, [...new Set([...orgIds, ...memberOrgIds])]);
-      return { statusCode: 200, data: { goals, ready, challenges, members, offers } };
+      const points = pointsFrom(records, onRewarded, userId);
+      return { statusCode: 200, data: { goals, ready, challenges, members, offers, points } };
     }
 
     throw new HttpError(404, 'Not found');
@@ -941,4 +973,4 @@ async function completeGoalsForOption(dbConfig, optionId, organizationId) {
   });
 }
 
-module.exports = { handlePositiveSum, completeGoalsForOption, HttpError };
+module.exports = { handlePositiveSum, completeGoalsForOption, HttpError, loadRecords, orgPoints, pointsFrom };

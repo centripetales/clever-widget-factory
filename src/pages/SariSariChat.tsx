@@ -12,6 +12,7 @@ import { apiService, getApiData } from '@/lib/apiService';
 import { getThumbnailUrl, getImageUrl } from '@/lib/imageUtils';
 import { InventoryHistoryDialog } from '@/components/InventoryHistoryDialog';
 import { StoreCredit } from '@/components/StoreCredit';
+import { StoreCheckout } from '@/components/StoreCheckout';
 import { usePositiveSumOrgs } from '@/hooks/positiveSum/usePositiveSumOrgs';
 
 interface Message {
@@ -527,6 +528,7 @@ export default function SariSariChat() {
               ))}
             </div>
           </div>
+          <StoreCheckout />
         </div>
       </header>
 
