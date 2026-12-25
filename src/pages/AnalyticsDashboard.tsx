@@ -11,6 +11,7 @@ import InventoryUsageHeatmap from '@/components/InventoryUsageHeatmap';
 import ActionUpdatesChart from '@/components/ActionUpdatesChart';
 import ObservationsChart from '@/components/ObservationsChart';
 import TimeAllocationChart from '@/components/TimeAllocationChart';
+import ItemizationChart from '@/components/ItemizationChart';
 import { EnergeiaSchema } from '@/components/EnergeiaSchema/EnergeiaSchema';
 // Removed IssuesCreatedChart
 import { useEnhancedStrategicAttributes } from '@/hooks/useEnhancedStrategicAttributes';
@@ -277,6 +278,11 @@ export default function AnalyticsDashboard() {
             startDate={effectiveStartDate}
             endDate={effectiveEndDate}
             selectedUsers={radarSelectedUsers}
+          />
+
+          {/* Receipts by how completely they are itemized, per week */}
+          <ItemizationChart
+            selectedUsers={radarSelectedUsers.length < totalOrgMembers ? radarSelectedUsers : []}
           />
 
           <EnergeiaSchema

@@ -15,6 +15,9 @@ import piexif from 'piexifjs';
  * unchanged rather than failing the upload.
  */
 export async function reinjectExif(originalFile: File, compressedFile: File): Promise<File> {
+  // Compression falls back to the original file, which still has its own EXIF and unrotated pixels
+  if (compressedFile === originalFile) return originalFile;
+
   try {
     const originalBinary = await fileToBinaryString(originalFile);
 
@@ -25,6 +28,9 @@ export async function reinjectExif(originalFile: File, compressedFile: File): Pr
         (ifd) => ifd && typeof ifd === 'object' && Object.keys(ifd).length > 0
       );
       if (!hasData) return compressedFile;
+      // The canvas already rotated the pixels as Orientation asked; left as is, the server
+      // compressor would rotate them a second time
+      if (exifObj['0th']?.[piexif.ImageIFD.Orientation]) exifObj['0th'][piexif.ImageIFD.Orientation] = 1;
       exifBytes = piexif.dump(exifObj);
     } catch {
       // Original has no parseable JPEG EXIF segment (e.g. HEIC, PNG, or already stripped).

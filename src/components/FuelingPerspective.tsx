@@ -1,16 +1,18 @@
 import type { FinancialRecordPerspective } from '@/types/financialRecords';
 
-// What was seen in the photos, by part; "Not observed" means the model did not see it, not that it did not happen
+// What was seen or read in the photos, by part; what the model did not see is left out
 export function FuelingPerspective({ perspective }: { perspective: FinancialRecordPerspective }) {
   const { vehicle, odometer, receipt, pump } = perspective.content;
-  const seen = (observed: boolean, detail?: string) => (observed ? ['Observed', detail].filter(Boolean).join(', ') : 'Not observed');
+  const lines = receipt.purchases.length;
+  const row = (label: string, ...details: (string | false)[]) => <p>{label}: {details.filter(Boolean).join(', ')}</p>;
 
   return (
     <div className="text-sm space-y-1">
       {vehicle && <p className="font-medium">Fuel fill: {vehicle.name}</p>}
-      <p>Odometer: {seen(odometer.observed, odometer.reading !== null ? `${odometer.reading} km as read` : undefined)}</p>
-      <p>Receipt: {seen(receipt.observed, receipt.purchases.length > 0 ? `${receipt.purchases.length} ${receipt.purchases.length === 1 ? 'line' : 'lines'}` : undefined)}</p>
-      <p>Fuel pump: {seen(pump.observed, [pump.liters !== null ? `${pump.liters} L` : '', pump.octane ?? ''].filter(Boolean).join(', '))}</p>
+      {odometer.observed && row('Odometer', 'Observed', odometer.reading !== null && `${odometer.reading} km as read`)}
+      {/* Lines can be read from a slip the model does not call a receipt */}
+      {(receipt.observed || lines > 0) && row('Receipt', receipt.observed && 'Observed', lines > 0 && `${lines} ${lines === 1 ? 'line' : 'lines'} read`)}
+      {pump.observed && row('Fuel pump', 'Observed', pump.liters !== null && `${pump.liters} L`, pump.octane ?? false)}
       <p className="text-muted-foreground">
         Read by {perspective.model_id} ({perspective.version}) · {new Date(perspective.created_at).toLocaleDateString()}
       </p>
