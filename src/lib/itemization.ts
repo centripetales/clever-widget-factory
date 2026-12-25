@@ -3,11 +3,21 @@ import type { FinancialRecord } from '@/types/financialRecords';
 
 export const ITEMIZATION_GROUPS = [
   { key: 'full', label: '100% itemized', color: '#4f46e5' },
-  { key: 'notRead', label: 'Items not read', color: '#00e5ff' },
+  { key: 'notRead', label: 'Missing items', color: '#00e5ff' },
   { key: 'under', label: 'Under 100%', color: '#3b82f6' },
   { key: 'over', label: 'Over 100%', color: '#a855f7' },
   { key: 'noPhoto', label: 'No photo, no items', color: '#f59e0b' },
 ] as const;
+
+const UNREAD_LABELS = {
+  failed: 'Analysis failed',
+  unreadable: 'Receipt unreadable',
+  not_saved: 'Items not saved',
+  no_receipt: 'No receipt found',
+} as const;
+
+/** Why an expense with photos has no items */
+export const unreadLabel = (status: FinancialRecord['analysis_status']) => (status ? UNREAD_LABELS[status] : 'Not analyzed');
 
 export type ItemizationGroup = (typeof ITEMIZATION_GROUPS)[number]['key'];
 

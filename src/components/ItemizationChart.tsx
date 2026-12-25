@@ -6,7 +6,7 @@ import { Info } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useFinancialRecords } from '@/hooks/useFinancialRecords';
-import { ITEMIZATION_GROUPS, itemizationByWeek, type ItemizationGroup } from '@/lib/itemization';
+import { ITEMIZATION_GROUPS, itemizationByWeek, unreadLabel, type ItemizationGroup } from '@/lib/itemization';
 
 interface ItemizationChartProps {
   /** Only these people's records; empty for everyone's */
@@ -88,7 +88,7 @@ export default function ItemizationChart({ selectedUsers }: ItemizationChartProp
                 <YAxis
                   allowDecimals={false}
                   tick={{ fontSize: 12 }}
-                  label={{ value: 'Expenses', angle: -90, position: 'insideLeft', offset: 10, style: { fontSize: 12, textAnchor: 'middle' } }}
+                  label={{ value: 'Receipts', angle: -90, position: 'insideLeft', offset: 10, style: { fontSize: 12, textAnchor: 'middle' } }}
                 />
                 <Tooltip labelFormatter={(week: string) => `Week of ${weekLabel(week)}`} />
                 {/* Above the plot, so that wrapping on a phone cannot cover the week labels */}
@@ -128,7 +128,10 @@ export default function ItemizationChart({ selectedUsers }: ItemizationChartProp
                     <span className="w-12 shrink-0 text-xs text-muted-foreground">
                       {format(parseISO(record.transaction_date.slice(0, 10)), 'MMM d')}
                     </span>
-                    <span className="min-w-0 flex-1 truncate">{record.description}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {record.description}
+                      {picked.group === 'notRead' && <span className="text-muted-foreground"> · {unreadLabel(record.analysis_status)}</span>}
+                    </span>
                     <span className="whitespace-nowrap font-medium tabular-nums">
                       {record.purchases_total != null && `${peso(Number(record.purchases_total))} of `}
                       {peso(Number(record.amount))}

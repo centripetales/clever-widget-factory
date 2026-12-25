@@ -85,6 +85,17 @@ const ITEMS_NOT_READ =
 const PURCHASES_TOTAL =
   ' (SELECT SUM(fp.amount) FROM financial_record_purchases fp WHERE fp.financial_record_id = fr.id) AS purchases_total';
 
+// Why an expense has no items, from the last analysis of its photos (null: none on record)
+const ANALYSIS_STATUS =
+  ' (SELECT CASE' +
+  '    WHEN p.status = \'FAILED\' THEN \'failed\'' +
+  '    WHEN p.content->\'receipt\'->>\'legibility\' = \'unreadable\' THEN \'unreadable\'' +
+  '    WHEN p.content->\'receipt\'->>\'observed\' = \'true\' OR p.content->\'receipt\'->>\'kind\' IS NOT NULL' +
+  '      OR jsonb_array_length(COALESCE(p.content->\'receipt\'->\'purchases\', \'[]\'::jsonb)) > 0 THEN \'not_saved\'' +
+  '    ELSE \'no_receipt\' END' +
+  '  FROM state_perspectives p WHERE p.state_id = s.id AND p.perspective_type = \'EXPENSE_PHOTOS\'' +
+  '  ORDER BY p.created_at DESC LIMIT 1) AS analysis_status';
+
 async function paidOn(db, saleId, exceptId = null) {
   const result = await db.query(
     'SELECT COALESCE(-SUM(amount), 0) AS paid FROM financial_records WHERE payment_for = $1 AND id IS DISTINCT FROM $2',
@@ -446,6 +457,7 @@ async function listRecords(queryParams, authContext) {
     ' COALESCE(om.full_name, \'Unknown\') AS created_by_name,' +
     AMOUNT_PAID + ',' +
     ITEMS_NOT_READ + ',' +
+    ANALYSIS_STATUS + ',' +
     PURCHASES_TOTAL +
     ' FROM financial_records fr' +
     DESCRIPTION_STATE_JOIN +
@@ -960,7 +972,7 @@ const ASSETS_BUCKET_URL = 'https://cwf-dev-assets.s3.us-west-2.amazonaws.com';
 
 // What produced a perspective is kept with it: this model and these instructions (a new
 // version when they change) are an llm_generation_configs row each perspective points to.
-const EXTRACT_VERSION = 'expense-photos-v6';
+const EXTRACT_VERSION = 'expense-photos-v7';
 const UNKNOWN_VENDOR_NAME = 'Unknown vendor';
 // Looks things up on the web (Bedrock's web grounding), cheapest model that has it
 const WEB_LOOKUP_MODEL_ID = 'us.amazon.nova-2-lite-v1:0';
@@ -968,10 +980,10 @@ const EXTRACT_INFERENCE = { maxTokens: 2000, temperature: 0 };
 const EXTRACT_SYSTEM_PROMPT = `You read the photos attached to a financial record in the Philippines (amounts in ₱ pesos). You are given the person's description of it, the record's total, the machines we track (each with its meter) and our policies.
 Purchases: read the purchase lines from the receipt. A handwritten list of items with prices, on any paper and with or without a seller's name, is a receipt: read every line. Use the description only as context to help read unclear handwriting: the receipt is the source. Each line: purchase_text is the item as named, with any detail from the description that identifies it (e.g. the type of cement); quantity and unit as written; amount is the line's total price; unit_price only if written. Use null for what is not written. If the receipt shows only a total and no lines, and the description names one specific thing (e.g. gasoline, rice), give one line for it with the record's total as its amount. Never make a line for a category or a mix (e.g. food ingredients, groceries, vegetables), and never take lines from the description alone: if you cannot read the lines, purchases is empty.
 Fuel: if this is fuel bought for one of the machines, fuel gives machine_id (chosen from the description and the photos), meter_reading, liters and octane; otherwise fuel is null. meter_reading is the machine's meter reading in the unit given (for an odometer, whole kilometers: leave out a last digit shown separately in a box or a different colour, that is tenths). liters is the amount dispensed, from the pump display or the receipt's quantity written with its decimals. Each is taken from the photos (null when not visible). octane is the grade shown, if any.
-Observed: report only what you can see in the photos, it is not a judgement. odometer is true if a photo shows a machine's meter, receipt if one shows a receipt, pump if one shows the pump's display. false means not observed. receipt_kind is "handwritten" when the receipt's item lines are written by hand (including on a printed form or pad), "printed" when a machine printed them, and null when there is no receipt.
+Observed: report only what you can see in the photos, it is not a judgement. odometer is true if a photo shows a machine's meter, receipt if one shows a receipt, pump if one shows the pump's display. false means not observed. receipt_kind is "handwritten" when the receipt's item lines are written by hand (including on a printed form or pad), "printed" when a machine printed them, and null when there is no receipt. receipt_legibility says how well the receipt's item lines can be read: \"clear\", \"partly\", or \"unreadable\" (too blurred, faint, dark or cut off to read), and null when there is no receipt.
 Vendor: vendor.organization_id is the id of the vendor from the list whose business name is printed on the receipt as the seller (the same business, even if abbreviated); null if the receipt does not clearly name one of them. Do not guess. vendor.printed_name is the seller's name as printed, or null.
 Policies: policy_ids lists each policy whose title or text describes what this record is (for example, fuel bought for one of the machines follows a policy about fueling a vehicle); none if no policy applies.
-Reply with JSON only: {"purchases":[{"purchase_text":string,"quantity":number|null,"unit":string|null,"unit_price":number|null,"amount":number}],"fuel":{"machine_id":string|null,"meter_reading":number|null,"liters":number|null,"octane":string|null}|null,"observed":{"odometer":boolean,"receipt":boolean,"receipt_kind":"printed"|"handwritten"|null,"pump":boolean},"vendor":{"organization_id":string|null,"printed_name":string|null},"policy_ids":[string]}`;
+Reply with JSON only: {"purchases":[{"purchase_text":string,"quantity":number|null,"unit":string|null,"unit_price":number|null,"amount":number}],"fuel":{"machine_id":string|null,"meter_reading":number|null,"liters":number|null,"octane":string|null}|null,"observed":{"odometer":boolean,"receipt":boolean,"receipt_kind":"printed"|"handwritten"|null,"receipt_legibility":"clear"|"partly"|"unreadable"|null,"pump":boolean},"vendor":{"organization_id":string|null,"printed_name":string|null},"policy_ids":[string]}`;
 const EXPENSE_PHOTOS_PERSPECTIVE = 'EXPENSE_PHOTOS';
 
 // The model takes images up to 5 MB once they are base64-encoded (a third larger), so about 3.9 MB as they are, and a
@@ -1101,7 +1113,8 @@ Policies: ${JSON.stringify(policies.map((policy) => ({ id: policy.id, title: pol
   };
   const seen = parsed.observed || {};
   const receiptKind = ['printed', 'handwritten'].includes(seen.receipt_kind) ? seen.receipt_kind : null;
-  const observed = { odometer: seen.odometer === true, receipt: seen.receipt === true, receipt_kind: receiptKind, pump: seen.pump === true };
+  const legibility = ['clear', 'partly', 'unreadable'].includes(seen.receipt_legibility) ? seen.receipt_legibility : null;
+  const observed = { odometer: seen.odometer === true, receipt: seen.receipt === true, receipt_kind: receiptKind, receipt_legibility: legibility, pump: seen.pump === true };
 
   // The vehicles are listed too, so the person can correct which one it was
   return {
@@ -1129,17 +1142,26 @@ async function readRecordPhotos(recordId, organizationId) {
     : [];
   if (photoRows.length === 0) return { failure: error('This record has no photos to read', 400) };
 
-  const read = await readExpensePhotos({
-    organizationId, description, amount: recordResult.rows[0].amount, transactionDate: recordResult.rows[0].transaction_date,
-    photoUrls: photoRows.map((row) => row.photo_url), excludeRecordId: recordId
-  });
-  if (read.failure) return read;
+  let read;
+  try {
+    read = await readExpensePhotos({
+      organizationId, description, amount: recordResult.rows[0].amount, transactionDate: recordResult.rows[0].transaction_date,
+      photoUrls: photoRows.map((row) => row.photo_url), excludeRecordId: recordId
+    });
+  } catch (err) {
+    await saveFailedReading(stateId, err.message);
+    throw err;
+  }
+  if (read.failure) {
+    await saveFailedReading(stateId, read.failure.body);
+    return read;
+  }
 
   const { result, raw } = read;
   await saveExpensePerspective(stateId, {
     vehicle: result.fuel ? { id: result.fuel.machine.id, name: result.fuel.machine.name.trim() } : null,
     odometer: { observed: result.observed.odometer, reading: isNumber(raw.meter_reading) ? raw.meter_reading : null },
-    receipt: { observed: result.observed.receipt, kind: result.observed.receipt_kind, purchases: result.purchases },
+    receipt: { observed: result.observed.receipt, kind: result.observed.receipt_kind, legibility: result.observed.receipt_legibility, purchases: result.purchases },
     pump: { observed: result.observed.pump, liters: isNumber(raw.liters) ? raw.liters : null, octane: typeof raw.octane === 'string' && raw.octane.trim() ? raw.octane.trim() : null },
     vendor: result.vendor,
     policy_ids: result.policies.map((policy) => policy.id)
@@ -1521,6 +1543,30 @@ async function saveExpensePerspective(stateId, content) {
       `INSERT INTO state_perspectives (state_id, perspective_type, llm_generation_config_id, status, content) VALUES ($1, $2, $3, 'SUCCESS', $4)`,
       [stateId, EXPENSE_PHOTOS_PERSPECTIVE, configId, JSON.stringify(content)]
     );
+  }
+}
+
+// A failed analysis is kept, so it does not look like none was tried. A successful reading stays as it is.
+async function saveFailedReading(stateId, message) {
+  try {
+    const configId = await getExtractConfig();
+    const existing = (await pool.query(
+      'SELECT id, status FROM state_perspectives WHERE state_id = $1 AND perspective_type = $2 ORDER BY created_at DESC LIMIT 1',
+      [stateId, EXPENSE_PHOTOS_PERSPECTIVE]
+    )).rows[0];
+    if (!existing) {
+      await pool.query(
+        `INSERT INTO state_perspectives (state_id, perspective_type, llm_generation_config_id, status, content, error_message) VALUES ($1, $2, $3, 'FAILED', '{}', $4)`,
+        [stateId, EXPENSE_PHOTOS_PERSPECTIVE, configId, String(message)]
+      );
+    } else if (existing.status === 'FAILED') {
+      await pool.query(
+        'UPDATE state_perspectives SET llm_generation_config_id = $2, error_message = $3, created_at = NOW() WHERE id = $1',
+        [existing.id, configId, String(message)]
+      );
+    }
+  } catch (err) {
+    console.error('Could not record the failed analysis:', err.message);
   }
 }
 
