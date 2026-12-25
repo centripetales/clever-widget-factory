@@ -1072,7 +1072,9 @@ exports.handler = async (event) => {
     
     // GET /parts/sellable - List sellable parts only
     if (path.endsWith('/parts/sellable') && httpMethod === 'GET') {
-      const { limit = 50, offset = 0 } = event.queryStringParameters || {};
+      const { limit = 50, offset = 0, in_stock } = event.queryStringParameters || {};
+      // in_stock=true: only parts with stock on hand, offered for rent, or below minimum (the store's Wanted list), so the rest is never sent.
+      const inStockOnly = in_stock === 'true' ? 'AND (parts.current_quantity > 0 OR parts.current_quantity < parts.minimum_quantity OR rent.text IS NOT NULL)' : '';
       // The live share with terms on an item that reaches this user's organizations (see visibleOfferSql in shares.js).
       const offerOn = (type, id, kind = 'sale', alias = 'offer') => `LEFT JOIN LATERAL (
           SELECT s.state_text AS text, t.price
@@ -1125,7 +1127,7 @@ exports.handler = async (event) => {
             ORDER BY sort_time DESC
             LIMIT 1
           ) part_gps ON true
-        WHERE (parts.sellable = true OR offer.text IS NOT NULL OR rent.text IS NOT NULL) AND parts.removed_at IS NULL
+        WHERE (parts.sellable = true OR offer.text IS NOT NULL OR rent.text IS NOT NULL) AND parts.removed_at IS NULL ${inStockOnly}
         ORDER BY parts.name 
         LIMIT ${limit} OFFSET ${offset}
       ) t;`;
