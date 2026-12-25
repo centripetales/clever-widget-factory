@@ -454,7 +454,7 @@ async function listRecords(queryParams, authContext) {
 
   const recordsQuery = pool.query(
     'SELECT fr.*, s.state_text AS description, s.id AS state_id,' +
-    ' COALESCE(om.full_name, \'Unknown\') AS created_by_name,' +
+    ' COALESCE(NULLIF(om.full_name, \'\'), \'Unknown\') AS created_by_name,' +
     AMOUNT_PAID + ',' +
     ITEMS_NOT_READ + ',' +
     ANALYSIS_STATUS + ',' +
@@ -516,7 +516,7 @@ async function getRecord(id, authContext) {
   // Fetch record scoped to organization, with creator name + description from states
   const recordResult = await pool.query(
     'SELECT fr.*, s.state_text AS description, s.id AS state_id,' +
-    ' COALESCE(om.full_name, \'Unknown\') AS created_by_name,' +
+    ' COALESCE(NULLIF(om.full_name, \'\'), \'Unknown\') AS created_by_name,' +
     AMOUNT_PAID +
     ' FROM financial_records fr' +
     DESCRIPTION_STATE_JOIN +
@@ -561,7 +561,7 @@ async function getRecord(id, authContext) {
 
   // Fetch edit history with editor names, sorted by edited_at DESC
   const editsResult = await pool.query(
-    'SELECT fre.*, COALESCE(om.full_name, \'Unknown\') AS edited_by_name' +
+    'SELECT fre.*, COALESCE(NULLIF(om.full_name, \'\'), \'Unknown\') AS edited_by_name' +
     ' FROM financial_record_edits fre' +
     ' LEFT JOIN organization_members om' +
     '   ON fre.edited_by::text = om.cognito_user_id::text' +
@@ -585,7 +585,7 @@ async function getRecord(id, authContext) {
   // Notes: the observations linked to it after its description (e.g. what Claude
   // found reading the receipt), oldest first; bookkeeping states are not notes
   const notesResult = await pool.query(
-    'SELECT s.id, s.state_text, s.captured_at, COALESCE(om.full_name, \'Unknown\') AS captured_by_name' +
+    'SELECT s.id, s.state_text, s.captured_at, COALESCE(NULLIF(om.full_name, \'\'), \'Unknown\') AS captured_by_name' +
     ' FROM state_links sl JOIN states s ON s.id = sl.state_id' +
     ' LEFT JOIN organization_members om' +
     '   ON om.cognito_user_id::text = s.captured_by::text AND om.organization_id = s.organization_id' +
@@ -623,7 +623,7 @@ async function getRecord(id, authContext) {
   const related = record.payment_method === 'Credit' || record.payment_for
     ? (await pool.query(
         'SELECT fr.id, fr.transaction_date, fr.amount, fr.payment_method, s.state_text AS description,' +
-        ' COALESCE(om.full_name, \'Unknown\') AS created_by_name,' +
+        ' COALESCE(NULLIF(om.full_name, \'\'), \'Unknown\') AS created_by_name,' +
         AMOUNT_PAID +
         ' FROM financial_records fr' +
         DESCRIPTION_STATE_JOIN +
@@ -733,7 +733,7 @@ async function updateRecord(event, id, authContext) {
     );
     const fullRecord = await pool.query(
       'SELECT fr.*, s.state_text AS description, s.id AS state_id,' +
-      ' COALESCE(om.full_name, \'Unknown\') AS created_by_name' +
+      ' COALESCE(NULLIF(om.full_name, \'\'), \'Unknown\') AS created_by_name' +
       ' FROM financial_records fr' +
       DESCRIPTION_STATE_JOIN +
       ' LEFT JOIN organization_members om' +
@@ -885,7 +885,7 @@ async function updateRecord(event, id, authContext) {
     // Fetch updated record with creator name + description from state
     const fullRecord = await pool.query(
       'SELECT fr.*, s.state_text AS description, s.id AS state_id,' +
-      ' COALESCE(om.full_name, \'Unknown\') AS created_by_name' +
+      ' COALESCE(NULLIF(om.full_name, \'\'), \'Unknown\') AS created_by_name' +
       ' FROM financial_records fr' +
       DESCRIPTION_STATE_JOIN +
       ' LEFT JOIN organization_members om' +
