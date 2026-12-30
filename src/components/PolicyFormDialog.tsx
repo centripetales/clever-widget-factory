@@ -14,18 +14,22 @@ interface PolicyFormDialogProps {
   /** The policy being edited; none for a new one. */
   policy: Policy | null;
   saving: boolean;
+  /** The organizations a new policy can belong to, and the one the person is in now. */
+  organizations?: { id: string; name: string }[];
+  activeOrganizationId?: string;
   onSave: (change: PolicyChange) => void;
   onClose: () => void;
 }
 
 // Write a policy. Changing the state or text of one that actions follow asks
 // whether it is a wording fix or a change of practice.
-export function PolicyFormDialog({ policy, saving, onSave, onClose }: PolicyFormDialogProps) {
+export function PolicyFormDialog({ policy, saving, organizations = [], activeOrganizationId, onSave, onClose }: PolicyFormDialogProps) {
   const [title, setTitle] = useState(policy?.title ?? '');
   const [state, setState] = useState(policy?.state ?? '');
   const [description, setDescription] = useState(policy?.description_text ?? '');
   const [reasoning, setReasoning] = useState(policy?.reasoning ?? '');
   const [asking, setAsking] = useState(false);
+  const [ownerId, setOwnerId] = useState((organizations.find((o) => o.id === activeOrganizationId) ?? organizations[0])?.id);
   const initialAssetIds = useMemo(() => policy?.assets?.map((a) => a.asset_id) ?? [], [policy]);
   const [assetIds, setAssetIds] = useState<string[]>(initialAssetIds);
   const [assetSearch, setAssetSearch] = useState('');
@@ -52,7 +56,7 @@ export function PolicyFormDialog({ policy, saving, onSave, onClose }: PolicyForm
   };
 
   const submit = () => {
-    if (!policy) return onSave({ kind: 'create', text });
+    if (!policy) return onSave({ kind: 'create', text, ...(ownerId && ownerId !== activeOrganizationId && { organizationId: ownerId }) });
     const changesPractice = policy.status === 'active' && policy.action_count > 0
       && (text.description_text !== policy.description_text.trim() || (!!policy.state && !sameState));
     if (changesPractice) return setAsking(true);
@@ -89,6 +93,17 @@ export function PolicyFormDialog({ policy, saving, onSave, onClose }: PolicyForm
         ) : (
           <>
             <div className="space-y-4">
+              {!policy && organizations.some((o) => o.id !== activeOrganizationId) && (
+                <div className="space-y-1">
+                  <Label htmlFor="policy-organization">Organization</Label>
+                  <select
+                    id="policy-organization" value={ownerId} onChange={(e) => setOwnerId(e.target.value)}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    {organizations.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                  </select>
+                </div>
+              )}
               <div className="space-y-1">
                 <Label htmlFor="policy-title">Title</Label>
                 <Input id="policy-title" value={title} onChange={(e) => setTitle(e.target.value)} />

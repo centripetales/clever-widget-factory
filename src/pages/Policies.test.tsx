@@ -7,8 +7,15 @@ import { apiService } from '@/lib/apiService';
 import type { Policy } from '@/types/policies';
 
 let role = 'admin';
+let growersRole = 'contributor';
 vi.mock('@/hooks/useOrganization', () => ({
-  useOrganization: () => ({ organization: { id: 'org-1' }, organizationMember: { role } }),
+  useOrganization: () => ({
+    organization: { id: 'org-1' }, organizationMember: { role },
+    accessibleOrganizations: [{ id: 'org-1', name: 'Farm' }, { id: 'org-2', name: 'Growers' }],
+  }),
+}));
+vi.mock('@/hooks/useProfile', () => ({
+  useProfile: () => ({ allMemberships: [{ organization_id: 'org-1', role }, { organization_id: 'org-2', role: growersRole }] }),
 }));
 vi.mock('@/lib/apiService', () => ({
   apiService: { get: vi.fn(), post: vi.fn(), put: vi.fn() },
@@ -46,6 +53,7 @@ const type = (label: string, value: string) => fireEvent.change(screen.getByLabe
 describe('Policies page', () => {
   beforeEach(() => {
     role = 'admin';
+    growersRole = 'contributor';
     vi.mocked(apiService.get).mockReset();
     vi.mocked(apiService.post).mockReset().mockResolvedValue({});
     vi.mocked(apiService.put).mockReset().mockResolvedValue({});
@@ -102,6 +110,27 @@ describe('Policies page', () => {
     await waitFor(() => expect(apiService.post).toHaveBeenCalledWith('/policies', {
       title: 'Grease bearings', state: 'A bearing is dry', description_text: 'Grease them monthly.', reasoning: '',
     }));
+  });
+
+  it('can put a new policy in another organization the person leads, starting from the current one', async () => {
+    growersRole = 'leadership';
+    await show();
+    click('New policy');
+    expect(screen.getByLabelText('Organization')).toHaveValue('org-1');
+    type('Organization', 'org-2');
+    type('Title', 'Compost');
+    type('State', 'Compost is planned');
+    type('Policy', 'Turn it.');
+    click('Save');
+    await waitFor(() => expect(apiService.post).toHaveBeenCalledWith('/policies', {
+      title: 'Compost', state: 'Compost is planned', description_text: 'Turn it.', reasoning: '', organization_id: 'org-2',
+    }, { organizationId: 'org-2' }));
+  });
+
+  it('offers no choice of organization to someone who leads only this one', async () => {
+    await show();
+    click('New policy');
+    expect(screen.queryByLabelText('Organization')).toBeNull();
   });
 
   it('saves a change of reasoning alone without asking', async () => {

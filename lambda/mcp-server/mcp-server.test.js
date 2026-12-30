@@ -2355,6 +2355,20 @@ describe('policies', () => {
     });
   });
 
+  test('create_policy saves it in the organization given, and refuses one that is not theirs', async () => {
+    const client = await connect(['org-a', 'org-b'], 'Stefan Hamilton', writer);
+    const args = { title: 'Compost', state: 'Compost is planned', text: 'Turn it.' };
+    await client.callTool({ name: 'create_policy', arguments: { ...args, organization_id: 'org-b' } });
+    const create = invocations.find((i) => i.functionName === 'cwf-policies-lambda');
+    assert.strictEqual(create.event.headers['X-Organization-Id'], 'org-b');
+    assert.strictEqual(JSON.parse(create.event.body).organization_id, 'org-b');
+
+    const before = invocations.length;
+    const refused = await client.callTool({ name: 'create_policy', arguments: { ...args, organization_id: 'org-z' } });
+    assert.strictEqual(refused.isError, true);
+    assert.strictEqual(invocations.length, before);
+  });
+
   test('reasoning is saved apart from the text, listed when there is one, and removed with empty text', async () => {
     const writerClient = await connect(['org-a'], 'Stefan Hamilton', writer);
     const created = await writerClient.callTool({ name: 'create_policy', arguments: { title: 'Treat our water', state_id: 'state-1', text: 'Add sulfites.', reasoning: 'Our water is not clean.' } });

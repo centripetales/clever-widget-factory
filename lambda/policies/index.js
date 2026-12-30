@@ -381,6 +381,11 @@ async function createPolicy(event, context) {
   if (!canWrite(context)) return error('Not authorized to create policies', 403);
   const body = parseBody(event);
   if (!body) return error('Invalid JSON in request body', 400);
+  // The organization asked for (X-Organization-Id) is ignored when it is not one of
+  // the caller's; without this the policy would be saved in their main one instead.
+  if (body.organization_id !== undefined && body.organization_id !== context.organizationId) {
+    return error('Not authorized to create policies in that organization', 403);
+  }
   const { title, description_text, reasoning = null, status = 'active', effective_from = null, effective_to = null } = body;
   if (typeof title !== 'string' || !title.trim()) return error('title is required', 400);
   if (typeof description_text !== 'string' || !description_text.trim()) return error('description_text is required', 400);

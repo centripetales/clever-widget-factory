@@ -19,7 +19,8 @@ export function usePolicies(organizationId?: string) {
 }
 
 export type PolicyChange =
-  | { kind: 'create'; text: PolicyText }
+  /** In another organization than the active one when organizationId is given. */
+  | { kind: 'create'; text: PolicyText; organizationId?: string }
   | { kind: 'edit'; id: string; text: PolicyText }
   /** The practice changed: a new policy, and the old one retired so past results are not mixed. */
   | { kind: 'replace'; id: string; text: PolicyText }
@@ -29,7 +30,12 @@ export type PolicyChange =
 async function save(change: PolicyChange) {
   switch (change.kind) {
     case 'create':
-      await apiService.post('/policies', change.text);
+      // Also in the body: the service refuses when it is not the organization it would save in
+      if (change.organizationId) {
+        await apiService.post('/policies', { ...change.text, organization_id: change.organizationId }, { organizationId: change.organizationId });
+      } else {
+        await apiService.post('/policies', change.text);
+      }
       return;
     case 'edit':
       await apiService.put(`/policies/${change.id}`, change.text);

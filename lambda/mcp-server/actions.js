@@ -223,8 +223,8 @@ export async function linkModel({ cognitoUserId, orgId, modelId, entityType, ent
 
 // A new policy, through the policies service, which decides who may add one;
 // in the primary org (none given).
-export async function createPolicy({ cognitoUserId, policy }) {
-  return (await invokeApp('cwf-policies-lambda', '/api/policies', policy, { cognitoUserId })).policy;
+export async function createPolicy({ cognitoUserId, orgId, policy }) {
+  return (await invokeApp('cwf-policies-lambda', '/api/policies', policy, { cognitoUserId, orgId })).policy;
 }
 
 // Only the fields given change, in the policy's org (orgId). A list of source

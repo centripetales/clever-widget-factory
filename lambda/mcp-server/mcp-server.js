@@ -1945,7 +1945,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
     {
       title: 'Create a policy',
       description:
-        'Save a new policy for the organization: in a state, do this, because. state is the situation it ' +
+        'Save a new policy, in the caller\'s primary organization unless organization_id is given: in a state, do this, because. state is the situation it ' +
         'applies in, e.g. "Wine berries were sorted". text is one short sentence with what to do and why, ' +
         'e.g. "Wash berries before freezing to prevent juice loss when washing." (longer only for steps ' +
         'that are needed, such as a recipe). reasoning holds the assumptions and estimates behind it: ' +
@@ -1970,21 +1970,25 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
         observation_ids: z.array(z.string()).optional().describe('Observations the policy rests on'),
         experience_ids: z.array(z.string()).optional().describe('Experiences the policy rests on'),
         asset_ids: z.array(z.string()).optional().describe('The tools or parts (search_assets) its state is about, e.g. the jackhammer for "Someone borrows the jackhammer"; the links belong to the state, so policies sharing it share them'),
+        organization_id: z.string().optional().describe('The organization it belongs to, one where the caller is an admin or leadership; leave out for their primary one'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
-    async ({ title, state, state_id, text, reasoning, observation_ids, experience_ids, asset_ids }) => {
-      console.log('create_policy called with:', JSON.stringify({ title, state_id, observation_ids, experience_ids, asset_ids }));
+    async ({ title, state, state_id, text, reasoning, observation_ids, experience_ids, asset_ids, organization_id }) => {
+      console.log('create_policy called with:', JSON.stringify({ title, state_id, observation_ids, experience_ids, asset_ids, organization_id }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       if (!canWrite) {
         return refuse('This connection can only read. Disconnect and reconnect the CWF connector in Claude to allow creating policies.');
       }
+      if (organization_id && !accessibleOrgIds.includes(organization_id)) {
+        return refuse(`You are not a member of organization ${organization_id}. Nothing was created.`);
+      }
       if (!state === !state_id) return refuse('Give either state, the situation the policy applies in, or the state_id of one to share.');
       try {
-        const created = await createPolicy({ cognitoUserId, policy: {
+        const created = await createPolicy({ cognitoUserId, orgId: organization_id, policy: {
           title, description_text: text, ...(state ? { state } : { state_id }), ...(reasoning && { reasoning }),
           ...(observation_ids && { observation_ids }), ...(experience_ids && { experience_ids }),
-          ...(asset_ids && { asset_ids }),
+          ...(asset_ids && { asset_ids }), ...(organization_id && { organization_id }),
         } });
         console.log('create_policy: created', created.id);
         return { content: [{ type: 'text', text: JSON.stringify(describePolicy(created), null, 2) }] };

@@ -12,10 +12,13 @@ import { PolicyFormDialog } from '@/components/PolicyFormDialog';
 import { PolicySharing } from '@/components/PolicySharing';
 import { useOrganization } from '@/hooks/useOrganization';
 import { PolicyChange, usePolicies, useSavePolicy } from '@/hooks/usePolicies';
+import { useProfile } from '@/hooks/useProfile';
+import { useToast } from '@/hooks/use-toast';
 import type { Policy, PolicySource } from '@/types/policies';
 
 const sourceLink = (s: PolicySource) => (s.type === 'observation' ? `/observations/edit/${s.id}` : `/experiences/${s.id}`);
 const sourceKind = (s: PolicySource) => (s.type === 'observation' ? 'Observation' : 'Experience');
+const canWriteAs = (role?: string) => ['admin', 'leadership'].includes(role ?? '');
 const plain = (text: string) => text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 
 interface Confirmation {
@@ -30,10 +33,14 @@ interface Confirmation {
 // read only.
 export default function Policies() {
   const navigate = useNavigate();
-  const { organization, organizationMember } = useOrganization();
+  const { organization, organizationMember, accessibleOrganizations } = useOrganization();
+  const { allMemberships } = useProfile();
+  const { toast } = useToast();
   const { data: policies = [], isLoading, isError } = usePolicies(organization?.id);
   const savePolicy = useSavePolicy(organization?.id);
-  const canEdit = ['admin', 'leadership'].includes(organizationMember?.role ?? '');
+  const canEdit = canWriteAs(organizationMember?.role);
+  // Where a new policy can go: any organization the person may write policies in
+  const writable = accessibleOrganizations.filter((o) => allMemberships.some((m) => m.organization_id === o.id && canWriteAs(m.role)));
 
   const [search, setSearch] = useState('');
   const [openIds, setOpenIds] = useState<string[]>([]);
@@ -171,7 +178,7 @@ export default function Policies() {
           Back
         </Button>
         <h1 className="mr-auto text-xl font-semibold">Policies</h1>
-        {canEdit && (
+        {(canEdit || writable.length > 0) && (
           <Button size="sm" className="gap-1" onClick={() => setEditing(null)}>
             <Plus className="h-4 w-4" />
             New policy
@@ -210,7 +217,14 @@ export default function Policies() {
           policy={editing}
           saving={savePolicy.isPending}
           onClose={() => setEditing(undefined)}
-          onSave={(change) => savePolicy.mutate(change, { onSuccess: () => setEditing(undefined) })}
+          organizations={writable}
+          activeOrganizationId={organization?.id}
+          onSave={(change) => savePolicy.mutate(change, { onSuccess: () => {
+            setEditing(undefined);
+            // It is not in this list, so say where it went
+            const elsewhere = change.kind === 'create' && writable.find((o) => o.id === change.organizationId);
+            if (elsewhere) toast({ title: `Saved in ${elsewhere.name}`, description: 'Switch to that organization to see it.' });
+          } })}
         />
       )}
       <AlertDialog open={!!confirming} onOpenChange={(open) => !open && setConfirming(null)}>

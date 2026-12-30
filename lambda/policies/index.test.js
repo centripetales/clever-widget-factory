@@ -339,6 +339,42 @@ describe('reading policies and who may write them', () => {
 });
 
 
+describe('writing policies in another organization', () => {
+  // Admin of the main organization, with a role in the other one
+  const write = (role, { httpMethod = 'POST', organization_id = OTHER_ORG, member = true } = {}) => handler({
+    httpMethod, path: httpMethod === 'PUT' ? `/api/policies/${POLICY}` : '/api/policies', pathParameters: httpMethod === 'PUT' ? { id: POLICY } : undefined,
+    headers: { 'X-Organization-Id': OTHER_ORG },
+    body: JSON.stringify({ title: 't', description_text: 'd', ...(httpMethod === 'POST' && { state: 's', organization_id }) }),
+    requestContext: { authorizer: {
+      organization_id: ORG, user_role: 'admin', cognito_user_id: 'cognito-1', permissions: '["data:write:all"]',
+      accessible_organization_ids: JSON.stringify(member ? [ORG, OTHER_ORG] : [ORG]),
+      organization_memberships: JSON.stringify([{ organization_id: ORG, role: 'admin' }, ...(member ? [{ organization_id: OTHER_ORG, role }] : [])]),
+    } },
+  });
+
+  test('lets its admins and leadership create and edit there', async () => {
+    for (const role of ['admin', 'leadership']) {
+      queries = [];
+      assert.strictEqual((await write(role)).statusCode, 200, role);
+      assert.strictEqual(ran(/INSERT INTO policy \(/)[0].params[0], OTHER_ORG);
+      assert.strictEqual((await write(role, { httpMethod: 'PUT' })).statusCode, 200, role);
+      assert.strictEqual(ran(/UPDATE policy/)[0].params[1], OTHER_ORG);
+    }
+  });
+
+  test('refuses a plain member there, though an admin of the main organization', async () => {
+    for (const httpMethod of ['POST', 'PUT']) {
+      assert.strictEqual((await write('contributor', { httpMethod })).statusCode, 403, httpMethod);
+    }
+    assert.strictEqual(queries.length, 0);
+  });
+
+  test('refuses someone outside it, rather than saving in their main organization', async () => {
+    assert.strictEqual((await write(null, { member: false })).statusCode, 403);
+    assert.strictEqual(queries.length, 0);
+  });
+});
+
 describe('sharing policies with other organizations', () => {
   const read = (id, query) => handler({
     httpMethod: 'GET', path: id ? `/api/policies/${id}` : '/api/policies', pathParameters: id ? { id } : undefined, queryStringParameters: query,
