@@ -123,6 +123,56 @@ describe('DELETE /shares/{stateId}', () => {
   });
 });
 
+describe('sharing a policy', () => {
+  const POLICY = '99999999-0000-0000-0000-000000000001';
+  const outsider = { userId: USER, organizationId: ORG_C, accessibleOrgIds: [ORG_C], readAll: true };
+  const post = (db, auth = memberOfA) => handleShares({
+    httpMethod: 'POST', path: '/shares', auth, getDbClient: db.getDbClient,
+    body: { entity_type: 'policy', entity_id: POLICY, target_org_id: ORG_B, entity_name: 'Compost', target_org_name: 'Public' },
+  });
+  const policyOfA = () => fakeDb([[/FROM policy WHERE/, [{ organization_id: ORG_A }]], [/FROM organizations/, [{}]]]);
+
+  test('any member of its organization can, and is recorded as who did', async () => {
+    const db = policyOfA();
+    assert.strictEqual((await post(db)).statusCode, 200);
+    const [state, link, org] = writes(db.calls);
+    assert.deepStrictEqual(state.params.slice(1), [ORG_A, 'Shared policy "Compost" with Public', USER]);
+    assert.deepStrictEqual(link.params.slice(1), ['policy', POLICY]);
+    assert.strictEqual(org.params[1], ORG_B);
+  });
+
+  test('refuses people outside its organization, an admin elsewhere and one it is shared with included', async () => {
+    for (const auth of [outsider, { ...outsider, readAll: false }, { ...memberOfA, organizationId: ORG_B, accessibleOrgIds: [ORG_B] }]) {
+      const db = policyOfA();
+      assert.strictEqual((await post(db, auth)).statusCode, 403);
+      assert.strictEqual(writes(db.calls).length, 0);
+    }
+  });
+
+  test('is stopped by its own organization only, ending every share with that organization', async () => {
+    const share = { organization_id: ORG_A, target_org_id: ORG_B, target_org_name: 'Public', entity_type: 'policy', entity_id: POLICY };
+    const del = (db, auth) => handleShares({ httpMethod: 'DELETE', path: '/shares/s1', auth, getDbClient: db.getDbClient });
+    const refused = fakeDb([[/FROM states s/, [share]]]);
+    assert.strictEqual((await del(refused, outsider)).statusCode, 403);
+    assert.strictEqual(writes(refused.calls).length, 0);
+
+    const db = fakeDb([[/FROM states s/, [share]]]);
+    assert.strictEqual((await del(db, memberOfA)).statusCode, 200);
+    const others = db.calls.find(c => /'ends', s\.id/.test(c.sql));
+    assert.deepStrictEqual(others.params.slice(1), ['s1', POLICY, ORG_B]);
+  });
+
+  test('says who shared it, only to people of the organization that did', async () => {
+    const db = fakeDb();
+    await handleShares({ httpMethod: 'GET', path: `/shares/policy/${POLICY}`, auth: outsider, getDbClient: db.getDbClient });
+    assert.deepStrictEqual(db.calls[0].params, ['policy', POLICY, [ORG_C]]);
+    assert.match(db.calls[0].sql, /CASE WHEN s\.organization_id::text = ANY\(\$3::text\[\]\) THEN[\s\S]*as shared_by/);
+    const tool = fakeDb();
+    await handleShares({ httpMethod: 'GET', path: '/shares/tool/t1', auth: memberOfA, getDbClient: tool.getDbClient });
+    assert.doesNotMatch(tool.calls[0].sql, /shared_by/);
+  });
+});
+
 describe('GET routes', () => {
   test('shared-with-me refuses an org_id the caller cannot access', async () => {
     const db = fakeDb();

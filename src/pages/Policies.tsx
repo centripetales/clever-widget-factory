@@ -9,6 +9,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PolicyFormDialog } from '@/components/PolicyFormDialog';
+import { PolicySharing } from '@/components/PolicySharing';
 import { useOrganization } from '@/hooks/useOrganization';
 import { PolicyChange, usePolicies, useSavePolicy } from '@/hooks/usePolicies';
 import type { Policy, PolicySource } from '@/types/policies';
@@ -24,8 +25,9 @@ interface Confirmation {
   change: PolicyChange;
 }
 
-// The active organization's policies: everyone reads them, leadership and
-// admins write them.
+// The active organization's policies, which everyone reads and shares, and
+// leadership and admins write; and those other organizations share with it, to
+// read only.
 export default function Policies() {
   const navigate = useNavigate();
   const { organization, organizationMember } = useOrganization();
@@ -49,6 +51,7 @@ export default function Policies() {
 
   const renderPolicy = (policy: Policy) => {
     const open = openIds.includes(policy.id);
+    const canChange = canEdit && !policy.is_shared_inbound;
     return (
       <li key={policy.id} className="rounded-md border bg-card">
         <button
@@ -59,6 +62,9 @@ export default function Policies() {
         >
           {open ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
           <span className="break-words">{policy.title}</span>
+          {policy.is_shared_inbound && (
+            <span className="ml-auto shrink-0 text-xs font-normal text-muted-foreground">Shared by {policy.organization_name}</span>
+          )}
         </button>
         {open && (
           <div className="space-y-4 border-t px-3 py-3 text-sm">
@@ -76,9 +82,11 @@ export default function Policies() {
                 <ul className="space-y-1">
                   {policy.assets.map((asset) => (
                     <li key={asset.asset_id}>
-                      <Link to={`/combined-assets/${asset.asset_id}/details`} className="text-primary underline">
-                        {asset.name ?? (asset.type === 'tool' ? 'Tool' : 'Part')}
-                      </Link>
+                      {policy.is_shared_inbound ? asset.name ?? (asset.type === 'tool' ? 'Tool' : 'Part') : (
+                        <Link to={`/combined-assets/${asset.asset_id}/details`} className="text-primary underline">
+                          {asset.name ?? (asset.type === 'tool' ? 'Tool' : 'Part')}
+                        </Link>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -100,7 +108,7 @@ export default function Policies() {
                         )}
                         {source.text && <p className="line-clamp-2 break-words text-muted-foreground">{plain(source.text)}</p>}
                       </div>
-                      {canEdit && (
+                      {canChange && (
                         <Button
                           variant="ghost" size="sm" aria-label={`Remove this ${source.type}`}
                           onClick={() => setConfirming({
@@ -118,11 +126,12 @@ export default function Policies() {
                 </ul>
               </div>
             )}
+            {!policy.is_shared_inbound && <PolicySharing policy={policy} />}
             <div className="flex flex-wrap items-center gap-2">
               <span className="mr-auto text-xs text-muted-foreground">
                 Used by {policy.action_count} {policy.action_count === 1 ? 'action' : 'actions'}
               </span>
-              {canEdit && (
+              {canChange && (
                 <>
                   <Button variant="outline" size="sm" onClick={() => setEditing(policy)}>Edit</Button>
                   {policy.status === 'active' ? (

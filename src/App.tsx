@@ -39,6 +39,7 @@ import ActionPage from "./pages/ActionPage";
 import ExperiencePage from "./pages/ExperiencePage";
 import Experiences from "./pages/Experiences";
 import Policies from "./pages/Policies";
+import PublicPolicyPage from "./pages/PublicPolicyPage";
 import Explorations from "./pages/Explorations";
 import Audit from "./pages/Audit";
 import AuditTool from "./pages/AuditTool";
@@ -115,6 +116,8 @@ function AppContent() {
         <Route path="/auth" element={<Auth />} />
         <Route path="/accept-invite" element={<AcceptInvite />} />
         <Route path="/card/:secret" element={<CardLogin />} />
+        {/* Open to anyone: shows only a policy shared with Public */}
+        <Route path="/policies/:policyId" element={<PublicPolicyPage />} />
         <Route path="/cards" element={<AdminRoute><CardAdmin /></AdminRoute>} />
         <Route
           path="/"

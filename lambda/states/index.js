@@ -609,10 +609,15 @@ async function writeClientCaptureMetadata(client, photo) {
 }
 
 // A state a policy points to is that policy's, not an observation: only the
-// policies service changes it.
-const POLICY_STATE_REFUSAL = 'This is the state of a policy: change it through the policy';
+// policies service changes it. So are the records of sharing a policy and of
+// stopping it: without the latter, a policy no longer shared would be open again.
+const POLICY_STATE_REFUSAL = 'This belongs to a policy: change it through the policy';
 async function isPolicyState(client, stateId) {
-  const result = await client.query('SELECT 1 FROM policy WHERE state_id::text = $1 LIMIT 1', [String(stateId)]);
+  const result = await client.query(
+    `SELECT 1 FROM policy WHERE state_id::text = $1
+     UNION ALL SELECT 1 FROM state_links WHERE state_id::text = $1 AND entity_type = 'policy' LIMIT 1`,
+    [String(stateId)]
+  );
   return result.rows.length > 0;
 }
 

@@ -5,12 +5,12 @@ import type { Policy, PolicySource, PolicyStatus, PolicyText } from '@/types/pol
 
 export const policiesQueryKey = (organizationId?: string) => ['organization-policies', organizationId];
 
-/** The active organization's policies. Claude changes them too, so they are read again on opening. */
+/** The active organization's policies and those shared with it. Claude changes them too, so they are read again on opening. */
 export function usePolicies(organizationId?: string) {
   return useQuery({
     queryKey: policiesQueryKey(organizationId),
     // A service not yet updated sends neither sources nor a count
-    queryFn: async () => (await apiService.get<{ policies: Policy[] }>('/policies')).policies
+    queryFn: async () => (await apiService.get<{ policies: Policy[] }>('/policies?include_shared=true')).policies
       .map((p) => ({ ...p, sources: p.sources ?? [], action_count: p.action_count ?? 0 })),
     enabled: !!organizationId,
     staleTime: 30 * 1000,

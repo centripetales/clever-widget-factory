@@ -82,6 +82,14 @@ describe('Policies page', () => {
     expect(screen.queryByRole('button', { name: /New policy|Edit|Retire|Remove/ })).toBeNull();
   });
 
+  it('labels a policy shared by another organization, and only reads it', async () => {
+    await show([fueling, { ...wine, is_shared_inbound: true, organization_name: 'Growers' }]);
+    expect(apiService.get).toHaveBeenCalledWith('/policies?include_shared=true');
+    click(/Making bignay wine/);
+    expect(screen.getByText('Shared by Growers')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Edit|Retire|Remove.*|Share)$/ })).toBeNull();
+  });
+
   it('creates a policy', async () => {
     await show();
     click('New policy');

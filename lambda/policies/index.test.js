@@ -338,3 +338,95 @@ describe('reading policies and who may write them', () => {
   });
 });
 
+
+describe('sharing policies with other organizations', () => {
+  const read = (id, query) => handler({
+    httpMethod: 'GET', path: id ? `/api/policies/${id}` : '/api/policies', pathParameters: id ? { id } : undefined, queryStringParameters: query,
+    requestContext: { authorizer: { organization_id: ORG, cognito_user_id: 'cognito-1', permissions: '["data:read"]' } },
+  });
+
+  test('lists those shared with the active org only when asked, labelled with whose they are', async () => {
+    await read(undefined, {});
+    assert.doesNotMatch(queries[0].sql, /pl\.entity_type = 'policy'/);
+    await read(undefined, { include_shared: 'true' });
+    assert.match(queries[1].sql, /organization_id = \$1 OR EXISTS/);
+    assert.match(queries[1].sql, /member_organizations/);
+    assert.match(queries[1].sql, /ended\.entity_type = 'ends'/);
+    assert.match(queries[1].sql, /AS is_shared_inbound/);
+    assert.match(queries[1].sql, /AS organization_name/);
+  });
+
+  test('opens one that is shared, and changes only one of the active org', async () => {
+    await read(POLICY);
+    assert.match(queries[0].sql, /organization_id = \$2 OR EXISTS/);
+    queries = [];
+    await call('PUT', { title: 'x' }, POLICY);
+    const [update] = ran(/UPDATE policy/);
+    assert.match(update.sql, /WHERE id = \$1 AND organization_id = \$2 RETURNING/);
+  });
+});
+
+describe('a public policy, signed out', () => {
+  // Everything the row could hold, to see that only the allowed fields leave
+  const row = {
+    id: POLICY, organization_id: ORG, title: 'Compost prompt', state: 'Compost is planned', text: '# Steps\n\n- Turn it', status: 'active',
+    organization: 'Growers', updated_at: '2026-12-01T00:00:00Z', reasoning: 'SECRET', observation_ids: [OBS_A], experience_ids: [EXP],
+    assets: [{ asset_id: TOOL }], sources: [{ by: 'SECRET' }], created_by_user_id: 'SECRET', state_id: STATE,
+  };
+  const open = (id, suffix = '', httpMethod = 'GET') => handler({ httpMethod, path: `/api/public/policies/${id}${suffix}`, pathParameters: { id }, body: '{"title":"x"}' });
+
+  test('gives only its title, state, text, status, organization and date', async () => {
+    rows = () => [row];
+    const response = await open(POLICY);
+    assert.strictEqual(response.statusCode, 200);
+    assert.deepStrictEqual(JSON.parse(response.body), { policy: {
+      title: 'Compost prompt', state: 'Compost is planned', text: '# Steps\n\n- Turn it', status: 'active', organization: 'Growers', updated_at: '2026-12-01T00:00:00Z',
+    } });
+    assert.doesNotMatch(queries[0].sql, /reasoning|policy_sources|asset|captured_by|full_name/);
+  });
+
+  test('is read only while shared with Public by its own organization, and is not cached', async () => {
+    rows = () => [row];
+    const response = await open(POLICY);
+    assert.strictEqual(response.headers['Cache-Control'], 'no-store');
+    assert.deepStrictEqual(queries[0].params, [POLICY, 'fbc831ea-f0cc-4289-be6b-596f3c7f237f']);
+    assert.match(queries[0].sql, /ol\.entity_id IN \(\$2::uuid\)/);
+    assert.match(queries[0].sql, /sh\.organization_id = policy\.organization_id/);
+    assert.match(queries[0].sql, /ended\.entity_type = 'ends'/);
+  });
+
+  test('is also plain text, saying so when it is retired', async () => {
+    rows = () => [{ ...row, status: 'deprecated' }];
+    const response = await open(POLICY, '/text');
+    assert.strictEqual(response.headers['Content-Type'], 'text/plain; charset=utf-8');
+    assert.strictEqual(response.headers['Cache-Control'], 'no-store');
+    assert.match(response.body, /Compost prompt\n\nPolicy of Growers\. Last changed 2026-12-01\.\n\nRETIRED/);
+    assert.match(response.body, /State: Compost is planned\n\n# Steps\n\n- Turn it\n$/);
+    assert.doesNotMatch(response.body, /SECRET/);
+  });
+
+  test('answers the same for one that is private, missing or not an id, in both forms', async () => {
+    rows = () => [];
+    for (const suffix of ['', '/text']) {
+      const [hidden, malformed] = [await open(POLICY, suffix), await open('nothing', suffix)];
+      assert.strictEqual(hidden.statusCode, 404);
+      assert.deepStrictEqual(malformed, hidden);
+    }
+  });
+
+  test('says nothing about a failure', async () => {
+    rows = () => { throw new Error('SECRET column'); };
+    for (const suffix of ['', '/text']) {
+      const response = await open(POLICY, suffix);
+      assert.strictEqual(response.statusCode, 500);
+      assert.doesNotMatch(response.body, /SECRET/);
+    }
+  });
+
+  test('opens nothing else: no list, no change, no signed-in route', async () => {
+    for (const method of ['POST', 'PUT', 'DELETE']) assert.strictEqual((await open(POLICY, '', method)).statusCode, 401, method);
+    assert.strictEqual((await handler({ httpMethod: 'GET', path: '/api/public/policies' })).statusCode, 401);
+    assert.strictEqual((await handler({ httpMethod: 'GET', path: `/api/policies/${POLICY}`, pathParameters: { id: POLICY } })).statusCode, 401);
+    assert.strictEqual(queries.length, 0);
+  });
+});

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { apiService } from '@/lib/apiService';
 import { shareStatusQueryKey } from '@/lib/queryKeys';
 
-export type ShareEntityType = 'action' | 'part' | 'tool' | 'state';
+export type ShareEntityType = 'action' | 'part' | 'tool' | 'state' | 'policy';
 
 // One org an entity is shared with; the share is a state, hence state_id.
 export interface EntityShare {
@@ -10,6 +10,9 @@ export interface EntityShare {
   target_org_id: string;
   target_org_name: string;
   note: string;
+  shared_at?: string;
+  /** Who shared it; given for policies only, to people of the organization that shared it. */
+  shared_by?: string | null;
 }
 
 export interface ShareStatus {

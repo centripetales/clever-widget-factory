@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { format } from 'date-fns';
 import {
   Dialog,
   DialogContent,
@@ -17,6 +18,7 @@ import { Input } from '@/components/ui/input';
 import { useSharedStatus, type ShareEntityType } from '@/hooks/useSharedStatus';
 import { useSaveShares } from '@/hooks/useSaveShares';
 import { OfferDialog } from '@/components/OfferDialog';
+import { PUBLIC_ORG } from '@/lib/publicPolicies';
 
 interface ShareConfigurationDialogProps {
   open: boolean;
@@ -27,7 +29,7 @@ interface ShareConfigurationDialogProps {
   onSaved?: () => void;
 }
 
-// Who an action, tool or stock item is shared with. Reads and writes go through
+// Who an action, tool, stock item or policy is shared with. Reads and writes go through
 // TanStack Query (ENGINEERING_GUIDE.md): saving is optimistic, so the dialog
 // closes at once and the hook reports the outcome.
 export function ShareConfigurationDialog({
@@ -43,7 +45,11 @@ export function ShareConfigurationDialog({
   const { shares, isLoading: sharesLoading } = useSharedStatus(entityId, entityType);
   const saveShares = useSaveShares({ entityType, entityId, entityName, onSaved });
 
-  const organizations = allOrganizations.filter(o => o.id !== organization?.id);
+  // Public is a choice for everyone who shares a policy, first in the list: it is
+  // anyone with the link. For the rest it is an organization like any other.
+  const isPolicy = entityType === 'policy';
+  const others = allOrganizations.filter(o => o.id !== organization?.id);
+  const organizations: { id: string; name: string }[] = isPolicy ? [PUBLIC_ORG, ...others.filter(o => o.id !== PUBLIC_ORG.id)] : others;
 
   const [selectedOrgs, setSelectedOrgs] = useState<Set<string>>(new Set());
   const [note, setNote] = useState('');
@@ -120,6 +126,16 @@ export function ShareConfigurationDialog({
                     />
                     <Label htmlFor={`share-org-${org.id}`} className="cursor-pointer flex-1">
                       {org.name}
+                      {isPolicy && org.id === PUBLIC_ORG.id && (
+                        <span className="mt-1 block text-xs font-normal text-muted-foreground">
+                          Anyone with the link can read the title, state and text, without signing in.
+                        </span>
+                      )}
+                      {isPolicy && shares.filter(s => s.target_org_id === org.id && s.shared_at).slice(0, 1).map(s => (
+                        <span key={s.state_id} className="mt-1 block text-xs font-normal text-muted-foreground">
+                          Shared{s.shared_by ? ` by ${s.shared_by}` : ''} on {format(new Date(s.shared_at!), 'MMM d, yyyy')}
+                        </span>
+                      ))}
                     </Label>
                   </div>
                 ))}

@@ -31,6 +31,10 @@ export interface Policy {
   action_count: number;
   sources: PolicySource[];
   assets?: PolicyAsset[];
+  /** The organization it belongs to. */
+  organization_name?: string;
+  /** Another organization's, shared with the active one: to read only. */
+  is_shared_inbound?: boolean;
 }
 
 /** What a person writes; the sources are linked through Claude. */

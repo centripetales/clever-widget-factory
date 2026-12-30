@@ -1,7 +1,7 @@
 const { Pool } = require('pg');
 const { SQSClient, SendMessageCommand } = require('@aws-sdk/client-sqs');
 const { getAuthorizerContext, hasPermission } = require('/opt/nodejs/authorizerContext');
-const { successResponse, errorResponse } = require('/opt/nodejs/response');
+const { successResponse, errorResponse, headers: responseHeaders } = require('/opt/nodejs/response');
 const { composePolicyEmbeddingSource, composeStateEmbeddingSource } = require('/opt/nodejs/embedding-composition');
 
 const sqs = new SQSClient({ region: 'us-west-2' });
@@ -21,6 +21,21 @@ const pool = new Pool({
 
 const STATUSES = ['active', 'deprecated'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// The organization named "Public": a policy shared with it can be read by anyone
+// with its link, signed in or not. (src/lib/publicPolicies.ts has the same id.)
+const PUBLIC_ORG_ID = 'fbc831ea-f0cc-4289-be6b-596f3c7f237f';
+
+// SQL for "this policy is shared with one of these organizations": a share its own
+// organization made and has not ended (lambda/core/shares.js writes them).
+const SHARED_WITH = (orgs) => `EXISTS (
+    SELECT 1 FROM state_links pl
+      JOIN states sh ON sh.id = pl.state_id AND sh.organization_id = policy.organization_id
+      JOIN state_links ol ON ol.state_id = pl.state_id AND ol.entity_type = 'organization'
+     WHERE pl.entity_type = 'policy' AND pl.entity_id = policy.id AND ol.entity_id IN (${orgs})
+       AND NOT EXISTS (SELECT 1 FROM state_links ended WHERE ended.entity_type = 'ends' AND ended.entity_id = pl.state_id))`;
+// What is shared with an organization reaches it and the organizations that are its members.
+const REACHING = (org) => `SELECT ${org}::uuid UNION SELECT mo.organization_id FROM member_organizations mo WHERE mo.member_organization_id = ${org}::uuid`;
+
 // With the state it applies in, and the observations and experiences it rests
 // on (its sources), oldest link first
 const POLICY_COLUMNS = `id, title, description_text, reasoning, status, effective_from, effective_to, created_at, updated_at,
@@ -35,8 +50,11 @@ const POLICY_COLUMNS = `id, title, description_text, reasoning, status, effectiv
 
 // For reading policies: what each source says, who and when, and how many
 // actions follow the policy. A source outside the caller's orgs (the SQL
-// parameter `orgs`) is listed without its content.
-const READ_COLUMNS = (orgs) => `${POLICY_COLUMNS},
+// parameter `orgs`) is listed without its content. A policy of another
+// organization than the active one (`org`) is there because it is shared with it.
+const READ_COLUMNS = (orgs, org) => `${POLICY_COLUMNS},
+  (SELECT o.name FROM organizations o WHERE o.id = policy.organization_id) AS organization_name,
+  (policy.organization_id <> ${org}::uuid) AS is_shared_inbound,
   (SELECT COUNT(*)::int FROM action_policies ap WHERE ap.policy_id = policy.id) AS action_count,
   (SELECT COALESCE(json_agg(json_build_object(
        'type', CASE WHEN ps.state_id IS NOT NULL THEN 'observation' ELSE 'experience' END,
@@ -86,6 +104,10 @@ const SOURCES = [
 exports.handler = async (event) => {
   const { httpMethod, path, pathParameters } = event;
   if (httpMethod === 'OPTIONS') return successResponse('');
+
+  // The only routes open to people who are not signed in
+  const publicRoute = httpMethod === 'GET' && path.match(/\/public\/policies\/([^/]+)(\/text)?$/);
+  if (publicRoute) return await getPublicPolicy(publicRoute[1], !!publicRoute[2]);
 
   let authContext;
   try {
@@ -297,11 +319,49 @@ function parseBody(event) {
   }
 }
 
+// A policy shared with Public, for anyone with its link: only what is selected
+// here leaves the organization. Whatever the reason there is nothing to show, the
+// answer is the same. Nothing is cached, so ending the share closes it at once.
+async function getPublicPolicy(id, asText) {
+  const noStore = { 'Cache-Control': 'no-store' };
+  const text = (statusCode, body) => ({
+    statusCode,
+    headers: { ...responseHeaders, ...noStore, 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' },
+    body,
+  });
+  const failed = (statusCode, message) => (asText ? text(statusCode, `${message}\n`) : errorResponse(statusCode, message, noStore));
+  try {
+    const policy = UUID.test(id) && (await pool.query(
+      `SELECT title, (SELECT ds.state_text FROM states ds WHERE ds.id = policy.state_id) AS state,
+              description_text AS text, status,
+              (SELECT o.name FROM organizations o WHERE o.id = policy.organization_id) AS organization, updated_at
+         FROM policy WHERE id = $1 AND ${SHARED_WITH('$2::uuid')}`,
+      [id, PUBLIC_ORG_ID]
+    )).rows[0];
+    if (!policy) return failed(404, 'Policy not found');
+    const { title, state, text: policyText, status, organization, updated_at } = policy;
+    if (!asText) return successResponse({ policy: { title, state, text: policyText, status, organization, updated_at } }, noStore);
+    return text(200, [
+      title,
+      `Policy of ${organization}. Last changed ${new Date(updated_at).toISOString().slice(0, 10)}.`,
+      status === 'deprecated' && 'RETIRED: this policy is no longer in use.',
+      state && `State: ${state}`,
+      policyText,
+    ].filter(Boolean).join('\n\n') + '\n');
+  } catch (err) {
+    console.error('Public policy error:', err);
+    return failed(500, 'Internal server error');
+  }
+}
+
+// The active organization's policies and, with include_shared, those other
+// organizations share with it.
 async function listPolicies(query, { organizationId, memberOrgIds }) {
   const status = query?.status;
   if (status && !STATUSES.includes(status)) return error(`status must be one of ${STATUSES.join(', ')}`, 400);
   const result = await pool.query(
-    `SELECT ${READ_COLUMNS('$3')} FROM policy WHERE organization_id = $1 AND ($2::text IS NULL OR status = $2) ORDER BY title`,
+    `SELECT ${READ_COLUMNS('$3', '$1')} FROM policy WHERE ${query?.include_shared === 'true'
+      ? `(organization_id = $1 OR ${SHARED_WITH(REACHING('$1'))})` : 'organization_id = $1'} AND ($2::text IS NULL OR status = $2) ORDER BY title`,
     [organizationId, status || null, memberOrgIds]
   );
   return success({ policies: result.rows });
@@ -309,7 +369,10 @@ async function listPolicies(query, { organizationId, memberOrgIds }) {
 
 async function getPolicy(id, { organizationId, memberOrgIds }) {
   if (!UUID.test(id)) return error('Policy not found', 404);
-  const result = await pool.query(`SELECT ${READ_COLUMNS('$3')} FROM policy WHERE id = $1 AND organization_id = $2`, [id, organizationId, memberOrgIds]);
+  const result = await pool.query(
+    `SELECT ${READ_COLUMNS('$3', '$2')} FROM policy WHERE id = $1 AND (organization_id = $2 OR ${SHARED_WITH(REACHING('$2'))})`,
+    [id, organizationId, memberOrgIds]
+  );
   if (result.rows.length === 0) return error('Policy not found', 404);
   return success({ policy: result.rows[0] });
 }

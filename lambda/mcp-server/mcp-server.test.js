@@ -2312,6 +2312,16 @@ describe('policies', () => {
     assert.deepStrictEqual(JSON.parse(result.content[0].text), rows);
   });
 
+  test('list_policies includes those shared with the caller orgs, marked and with whose they are', async () => {
+    rows = [{ policy_id: 'p-1', title: 'Ours', organization: 'Stargazer Farm', shared_with_you: false }, { policy_id: 'p-2', title: 'Theirs', organization: 'Growers', shared_with_you: true }];
+    const client = await connect(['org-a']);
+    const [ours, theirs] = JSON.parse((await client.callTool({ name: 'list_policies', arguments: {} })).content[0].text);
+    assert.match(queries[0].sql, /pl\.entity_type = 'policy'/);
+    assert.match(queries[0].sql, /ended\.entity_type = 'ends'/);
+    assert.ok(!('shared_with_you' in ours));
+    assert.deepStrictEqual([theirs.organization, theirs.shared_with_you], ['Growers', true]);
+  });
+
   test('list_policies shows what each policy rests on', async () => {
     rows = [{ policy_id: 'policy-1', title: 'Grease bearings', observations: [
       { observation_id: 'obs-1', captured_at: '2026-10-05T09:30:00Z', claim: 'The bearing seized.', text: 'bearing' },

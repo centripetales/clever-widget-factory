@@ -1,12 +1,18 @@
 const { randomUUID } = require('crypto');
 
-const ENTITY_TABLES = { tool: 'tools', part: 'parts', action: 'actions', state: 'states' };
+const ENTITY_TABLES = { tool: 'tools', part: 'parts', action: 'actions', state: 'states', policy: 'policy' };
 
 // A share (or any observation that starts something) is ended by a later
 // observation linked to it as 'ends'; ended ones stay as history but no
 // longer count. stateRef is the SQL for the starting observation's id.
 const notEndedSql = (stateRef) =>
   `NOT EXISTS (SELECT 1 FROM state_links ended WHERE ended.entity_type = 'ends' AND ended.entity_id = ${stateRef})`;
+
+// Who shared it, for people of the organization that did (their orgs are $3).
+const SHARED_BY = `,
+                CASE WHEN s.organization_id::text = ANY($3::text[]) THEN (
+                  SELECT om.full_name FROM organization_members om
+                   WHERE om.cognito_user_id::text = s.captured_by::text AND om.organization_id = s.organization_id LIMIT 1) END as shared_by`;
 
 // An offer (lambda/core/offers.js) is an observation with a row in `offers`; who can see it is a
 // share of that observation. SQL for "a live offer of this kind whose observation is shared to one of
@@ -32,6 +38,9 @@ const visibleOfferSql = (kind, orgIds) => {
 // Returns { statusCode, data }, or null when the route is not a shares route.
 async function handleShares({ httpMethod, path, body = {}, query = {}, auth, getDbClient, queueReadings }) {
   const canAccess = orgId => !!orgId && (auth.readAll || auth.accessibleOrgIds.includes(orgId));
+  // A policy is shared, and a share of it ended, only by people of its own
+  // organization: reading all organizations is not enough.
+  const canShare = (entityType, orgId) => (entityType === 'policy' ? auth.accessibleOrgIds.includes(orgId) : canAccess(orgId));
   const error = (statusCode, message) => ({ statusCode, data: { error: message } });
 
   // POST /shares — create a share (state + two state_links)
@@ -50,7 +59,7 @@ async function handleShares({ httpMethod, path, body = {}, query = {}, auth, get
       const entity = await client.query(`SELECT organization_id::text FROM ${table} WHERE id::text = $1`, [entity_id]);
       if (!entity.rows.length) return error(404, 'Entity not found');
       const sourceOrgId = entity.rows[0].organization_id;
-      if (!canAccess(sourceOrgId)) return error(403, 'Access denied to this entity');
+      if (!canShare(entity_type, sourceOrgId)) return error(403, 'Access denied to this entity');
       const target = await client.query('SELECT 1 FROM organizations WHERE id::text = $1', [target_org_id]);
       if (!target.rows.length) return error(400, 'Target organization not found');
 
@@ -111,8 +120,9 @@ async function handleShares({ httpMethod, path, body = {}, query = {}, auth, get
   if (httpMethod === 'GET' && path.match(/^\/shares\/[^/]+\/[^/]+$/)) {
     const parts = path.split('/');
     const params = [parts[2], parts[3]];
+    const ofPolicy = parts[2] === 'policy';
     let accessCondition = '';
-    if (!auth.readAll) {
+    if (!auth.readAll || ofPolicy) {
       params.push(auth.accessibleOrgIds);
       accessCondition = `AND (s.organization_id::text = ANY($3::text[])
            OR sl_org.entity_id::text = ANY($3::text[])
@@ -122,7 +132,7 @@ async function handleShares({ httpMethod, path, body = {}, query = {}, auth, get
     try {
       const { rows } = await client.query(
         `SELECT s.id as state_id, sl_org.entity_id::text as target_org_id, o.name as target_org_name,
-                s.state_text as note, s.captured_at as shared_at
+                s.state_text as note, s.captured_at as shared_at${ofPolicy ? SHARED_BY : ''}
          FROM states s
          JOIN state_links sl_entity ON sl_entity.state_id = s.id
            AND sl_entity.entity_type = $1 AND sl_entity.entity_id = $2
@@ -150,18 +160,18 @@ async function handleShares({ httpMethod, path, body = {}, query = {}, auth, get
     const client = await getDbClient();
     try {
       const share = await client.query(
-        `SELECT s.organization_id::text, o.name AS target_org_name,
+        `SELECT s.organization_id::text, o.id::text AS target_org_id, o.name AS target_org_name,
                 sl_entity.entity_type, sl_entity.entity_id::text
          FROM states s
          JOIN state_links sl_org ON sl_org.state_id = s.id AND sl_org.entity_type = 'organization'
          JOIN organizations o ON o.id = sl_org.entity_id::uuid
-         LEFT JOIN state_links sl_entity ON sl_entity.state_id = s.id AND sl_entity.entity_type IN ('tool', 'part', 'action', 'state')
+         LEFT JOIN state_links sl_entity ON sl_entity.state_id = s.id AND sl_entity.entity_type IN ('tool', 'part', 'action', 'state', 'policy')
          WHERE s.id::text = $1 AND ${notEndedSql('s.id')}`,
         [stateId]
       );
       if (!share.rows.length) return error(404, 'Share not found');
-      const { organization_id, target_org_name, entity_type, entity_id } = share.rows[0];
-      if (!canAccess(organization_id)) return error(403, 'Access denied to this share');
+      const { organization_id, target_org_id, target_org_name, entity_type, entity_id } = share.rows[0];
+      if (!canShare(entity_type, organization_id)) return error(403, 'Access denied to this share');
       const endId = randomUUID();
       await client.query('BEGIN');
       try {
@@ -173,6 +183,17 @@ async function handleShares({ httpMethod, path, body = {}, query = {}, auth, get
           `INSERT INTO state_links (id, state_id, entity_type, entity_id) VALUES (gen_random_uuid(), $1, 'ends', $2)`,
           [endId, stateId]
         );
+        // Two people can share a policy with the same organization; stopping must close it
+        if (entity_type === 'policy') {
+          await client.query(
+            `INSERT INTO state_links (id, state_id, entity_type, entity_id)
+             SELECT gen_random_uuid(), $1::uuid, 'ends', s.id FROM states s
+               JOIN state_links sl_policy ON sl_policy.state_id = s.id AND sl_policy.entity_type = 'policy' AND sl_policy.entity_id = $3
+               JOIN state_links sl_org ON sl_org.state_id = s.id AND sl_org.entity_type = 'organization' AND sl_org.entity_id = $4
+              WHERE s.id <> $2 AND ${notEndedSql('s.id')}`,
+            [endId, stateId, entity_id, target_org_id]
+          );
+        }
         if (entity_type) {
           await client.query(
             `INSERT INTO state_links (id, state_id, entity_type, entity_id) VALUES (gen_random_uuid(), $1, $2, $3)`,

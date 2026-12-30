@@ -313,15 +313,28 @@ const NOT_A_METRIC = (id) => ({
 
 const refuse = (text) => ({ content: [{ type: 'text', text }], isError: true });
 
+// SQL for "policy p is shared with one of these organizations, or with one they are
+// members of": a share its own organization made and has not ended.
+const POLICY_SHARED_WITH = (orgs) => `EXISTS (
+       SELECT 1 FROM state_links pl
+         JOIN states sh ON sh.id = pl.state_id AND sh.organization_id = p.organization_id
+         JOIN state_links ol ON ol.state_id = pl.state_id AND ol.entity_type = 'organization'
+        WHERE pl.entity_type = 'policy' AND pl.entity_id = p.id
+          AND (ol.entity_id = ANY(${orgs}::uuid[])
+            OR ol.entity_id IN (SELECT mo.organization_id FROM member_organizations mo WHERE mo.member_organization_id = ANY(${orgs}::uuid[])))
+          AND NOT EXISTS (SELECT 1 FROM state_links ended WHERE ended.entity_type = 'ends' AND ended.entity_id = pl.state_id))`;
+
 // The policies of these organizations with their state and what they rest on;
 // an observation source outside them is listed by id only. With a limit: at
 // most that many, those in `first` ahead of those whose state is closest to the
-// `vectors`, then the most recently changed, each row giving the total.
-async function findPolicies(client, orgIds, { status, limit, first, vectors, assetIds } = {}) {
+// `vectors`, then the most recently changed, each row giving the total. With
+// `shared`, also those other organizations share with these.
+async function findPolicies(client, orgIds, { status, limit, first, vectors, assetIds, shared } = {}) {
   const params = [orgIds, status || null];
   if (limit) params.push(first || [], limit, vectors || [], assetIds || []);
   return (await client.query(
-    `SELECT p.id::text AS policy_id, p.title, p.description_text AS text, p.reasoning, p.status, o.name AS organization,
+    `SELECT p.id::text AS policy_id, p.title, p.description_text AS text, p.reasoning, p.status, o.name AS organization,${shared ? `
+       NOT (p.organization_id = ANY($1::uuid[])) AS shared_with_you,` : ''}
        p.state_id::text AS state_id, (SELECT ds.state_text FROM states ds WHERE ds.id = p.state_id) AS state,
        (SELECT COALESCE(json_agg(json_build_object('observation_id', ps.state_id, 'captured_at', s.captured_at,
                  'claim', c.claim, 'text', LEFT(s.state_text, 300)) ORDER BY ps.created_at, ps.id), '[]')
@@ -342,7 +355,7 @@ async function findPolicies(client, orgIds, { status, limit, first, vectors, ass
         WHERE al.state_id = p.state_id AND al.entity_type IN ('tool', 'part')) AS assets${limit ? `,
        COUNT(*) OVER () AS total` : ''}
      FROM policy p JOIN organizations o ON o.id = p.organization_id
-     WHERE p.organization_id = ANY($1::uuid[]) AND ($2::text IS NULL OR p.status = $2)
+     WHERE (p.organization_id = ANY($1::uuid[])${shared ? ` OR ${POLICY_SHARED_WITH('$1')}` : ''}) AND ($2::text IS NULL OR p.status = $2)
      ORDER BY ${limit ? `(p.id::text = ANY($3::text[])) DESC,
        EXISTS (SELECT 1 FROM state_links al WHERE al.state_id = p.state_id AND al.entity_type IN ('tool', 'part')
          AND al.entity_id::text = ANY($6::text[])) DESC,
@@ -354,8 +367,9 @@ async function findPolicies(client, orgIds, { status, limit, first, vectors, ass
 }
 
 // A row of findPolicies, leaving out what it does not have.
-const describeFoundPolicy = ({ observations, experience_ids, reasoning, total, state_id, state, assets, ...policy }) => ({
+const describeFoundPolicy = ({ observations, experience_ids, reasoning, total, state_id, state, assets, shared_with_you, ...policy }) => ({
   ...policy,
+  ...(shared_with_you && { shared_with_you }),
   ...(state_id && { state_id, state }),
   ...(assets?.length > 0 && { assets }),
   ...(reasoning && { reasoning }),
@@ -1897,7 +1911,8 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
     {
       title: 'List policies',
       description:
-        'The saved policies of your organizations: title, state (the situation it applies in), text (what ' +
+        'The saved policies of your organizations, and those other organizations share with them ' +
+        '(shared_with_you: to read only, their own organization edits them): title, state (the situation it applies in), text (what ' +
         'to do and why), reasoning (the assumptions and estimates behind it, when shared), status (active, ' +
         'or deprecated for retired ones), whose it is, and its sources, the observations and experiences it ' +
         'rests on (get_experience opens an experience; get_observation_photos shows an observation\'s ' +
@@ -1914,7 +1929,7 @@ function create({ accessibleOrgIds, callerName, cognitoUserId, canWrite = false 
       console.log('list_policies called with:', JSON.stringify({ status }));
       if (accessibleOrgIds.length === 0) return NOT_A_MEMBER;
       try {
-        const policies = await withDbClient(async (client) => findPolicies(client, accessibleOrgIds, { status }));
+        const policies = await withDbClient(async (client) => findPolicies(client, accessibleOrgIds, { status, shared: true }));
         console.log(`list_policies: -> ${policies.length} policies`);
         if (policies.length === 0) return { content: [{ type: 'text', text: 'No saved policies.' }] };
         return { content: [{ type: 'text', text: JSON.stringify(policies.map(describeFoundPolicy), null, 2) }] };
