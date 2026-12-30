@@ -1327,7 +1327,7 @@ exports.handler = async (event) => {
         const sql = `SELECT json_agg(row_to_json(t)) FROM (
           SELECT 
             ph.*,
-            COALESCE(om.full_name, ph.changed_by::text) as changed_by_name
+            COALESCE(NULLIF(om.full_name, ''), ph.changed_by::text) as changed_by_name
           FROM parts_history ph
           LEFT JOIN LATERAL (
             SELECT full_name FROM organization_members
@@ -1995,15 +1995,27 @@ exports.handler = async (event) => {
           };
         }
         
-        // Update organization member full_name
+        // Update organization member full_name (all of the person's memberships,
+        // so a person has one name everywhere)
         const sql = `
           UPDATE organization_members 
-          SET full_name = '${full_name || ''}'
-          WHERE cognito_user_id = '${cognito_user_id}'
+          SET full_name = ${formatSqlValue(full_name || '')}
+          WHERE cognito_user_id = ${formatSqlValue(cognito_user_id)}
           RETURNING *;
         `;
         
         const result = await queryJSON(sql);
+
+        // Keep profiles.full_name in step (it is what the login/Settings screens read)
+        if (full_name && String(full_name).trim()) {
+          await queryJSON(`
+            INSERT INTO profiles (user_id, full_name, updated_at)
+            VALUES (${formatSqlValue(cognito_user_id)}, ${formatSqlValue(String(full_name).trim())}, NOW())
+            ON CONFLICT (user_id)
+            DO UPDATE SET full_name = EXCLUDED.full_name, updated_at = NOW()
+            RETURNING user_id;
+          `);
+        }
         return {
           statusCode: 200,
           headers,
@@ -2800,6 +2812,18 @@ exports.handler = async (event) => {
           `;
           
           const result = await queryJSON(sql);
+
+          // Keep organization_members.full_name in step: every observation, action and
+          // history lookup reads the name from there. Never propagate a blank name.
+          if (full_name && String(full_name).trim()) {
+            await queryJSON(`
+              UPDATE organization_members
+              SET full_name = ${formatSqlValue(String(full_name).trim())}
+              WHERE cognito_user_id::text = ${safeUserId}::text
+              RETURNING id;
+            `);
+          }
+
           return {
             statusCode: 200,
             headers,
@@ -2843,7 +2867,7 @@ exports.handler = async (event) => {
               i.organization_id::text,
               i.created_at,
               i.updated_at,
-              COALESCE(om.full_name, i.reported_by::text) as reported_by_name
+              COALESCE(NULLIF(om.full_name, ''), i.reported_by::text) as reported_by_name
             FROM issues i
             LEFT JOIN LATERAL (
               SELECT full_name FROM organization_members
@@ -2868,7 +2892,7 @@ exports.handler = async (event) => {
               a.created_by::text,
               a.created_at,
               a.updated_at,
-              COALESCE(om.full_name, 'System') as created_by_name
+              COALESCE(NULLIF(om.full_name, ''), 'System') as created_by_name
             FROM actions a
             LEFT JOIN LATERAL (
               SELECT full_name FROM organization_members
@@ -2888,7 +2912,7 @@ exports.handler = async (event) => {
               o.observed_by::text,
               o.observed_at,
               o.created_at,
-              COALESCE(om.full_name, o.observed_by::text) as observed_by_name,
+              COALESCE(NULLIF(om.full_name, ''), o.observed_by::text) as observed_by_name,
               (
                 SELECT json_agg(json_build_object(
                   'id', op.id,
@@ -2922,7 +2946,7 @@ exports.handler = async (event) => {
               ah.new_value,
               ah.changed_at,
               ah.notes,
-              COALESCE(om.full_name, 'System') as user_name
+              COALESCE(NULLIF(om.full_name, ''), 'System') as user_name
             FROM asset_history ah
             LEFT JOIN LATERAL (
               SELECT full_name FROM organization_members
@@ -3826,7 +3850,7 @@ exports.handler = async (event) => {
       const sql = `SELECT json_agg(row_to_json(t)) FROM (
         SELECT 
           a.*,
-          COALESCE(om.full_name, p.full_name) as assigned_to_name,
+          COALESCE(NULLIF(om.full_name, ''), p.full_name) as assigned_to_name,
           COALESCE(p.favorite_color, om.favorite_color) as assigned_to_color,
           CASE WHEN scores.context_id IS NOT NULL THEN true ELSE false END as has_score,
           CASE WHEN updates.action_id IS NOT NULL THEN true ELSE false END as has_implementation_updates,
@@ -3918,7 +3942,7 @@ exports.handler = async (event) => {
       const sql = `SELECT json_agg(row_to_json(t)) FROM (
         SELECT 
           a.*,
-          COALESCE(om.full_name, p.full_name) as assigned_to_name,
+          COALESCE(NULLIF(om.full_name, ''), p.full_name) as assigned_to_name,
           COALESCE(p.favorite_color, om.favorite_color) as assigned_to_color,
           CASE WHEN scores.context_id IS NOT NULL THEN true ELSE false END as has_score,
           CASE WHEN updates.action_id IS NOT NULL THEN true ELSE false END as has_implementation_updates,
@@ -4483,7 +4507,7 @@ exports.handler = async (event) => {
             s.captured_by as updated_by,
             s.created_at,
             s.updated_at,
-            COALESCE(om.full_name, p.full_name, s.captured_by::text) as updated_by_name,
+            COALESCE(NULLIF(om.full_name, ''), p.full_name, s.captured_by::text) as updated_by_name,
             COALESCE(p.favorite_color, om.favorite_color) as updated_by_color
           FROM states s
           JOIN state_links sl ON s.id = sl.state_id

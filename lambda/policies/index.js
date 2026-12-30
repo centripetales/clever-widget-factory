@@ -61,7 +61,7 @@ const READ_COLUMNS = (orgs, org) => `${POLICY_COLUMNS},
        'id', COALESCE(ps.state_id, ps.experience_id),
        'text', COALESCE(c.claim, LEFT(s.state_text, 200), first.label),
        'date', COALESCE(s.captured_at, e.created_at),
-       'by', COALESCE(om.full_name, writer.full_name)
+       'by', COALESCE(NULLIF(om.full_name, ''), writer.full_name)
      ) ORDER BY ps.created_at, ps.id), '[]')
      FROM policy_sources ps
      LEFT JOIN states s ON s.id = ps.state_id AND s.organization_id = ANY(${orgs}::uuid[])
