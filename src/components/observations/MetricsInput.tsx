@@ -58,7 +58,8 @@ export function MetricsInput({ toolId, values, onChange, onErrorsChange }: Metri
       <div className="space-y-2">
         {metrics.map((metric) => (
           <div key={metric.metric_id}>
-          <div className="flex gap-2 items-center">
+          {/* On a phone the name goes above the box, which otherwise gets too narrow to show what is typed. */}
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
             <div className="flex items-center gap-1 flex-shrink-0">
               <Label htmlFor={`metric-${metric.metric_id}`} className="text-sm whitespace-nowrap">
                 {metric.name}
@@ -83,36 +84,41 @@ export function MetricsInput({ toolId, values, onChange, onErrorsChange }: Metri
                 </Tooltip>
               )}
             </div>
-            <Input
-              id={`metric-${metric.metric_id}`}
-              type="text"
-              inputMode={metric.value_type === 'number' ? 'decimal' : 'text'}
-              value={values[metric.metric_id] || ''}
-              onChange={(e) => handleChange(metric.metric_id, e.target.value)}
-              placeholder={
-                metric.value_type === 'text'
-                  ? 'What you saw (leave blank if nothing)'
-                  : describeRange(metric) ?? 'Enter value'
-              }
-              aria-invalid={!!errors[metric.metric_id]}
-              className={`flex-1 min-w-0 ${errors[metric.metric_id] ? 'border-destructive' : ''}`}
-            />
+            <div className="flex flex-1 min-w-0 items-center gap-2">
+            {/* The clear button sits inside the box, so typing does not change its width. */}
+            <div className="relative flex-1 min-w-0">
+              <Input
+                id={`metric-${metric.metric_id}`}
+                type="text"
+                inputMode={metric.value_type === 'number' ? 'decimal' : 'text'}
+                value={values[metric.metric_id] || ''}
+                onChange={(e) => handleChange(metric.metric_id, e.target.value)}
+                placeholder={
+                  metric.value_type === 'text'
+                    ? 'What you saw (leave blank if nothing)'
+                    : describeRange(metric) ?? 'Enter value'
+                }
+                aria-invalid={!!errors[metric.metric_id]}
+                className={`w-full ${values[metric.metric_id] ? 'pr-10' : ''} ${errors[metric.metric_id] ? 'border-destructive' : ''}`}
+              />
+              {values[metric.metric_id] && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => handleDelete(metric.metric_id)}
+                  className="absolute right-0 top-0"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              )}
+            </div>
             {metric.value_type === 'number' && metric.unit && (
               <span className="text-sm text-muted-foreground whitespace-nowrap flex-shrink-0">
                 {metric.unit}
               </span>
             )}
-            {values[metric.metric_id] && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={() => handleDelete(metric.metric_id)}
-                className="flex-shrink-0"
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            )}
+            </div>
           </div>
           {errors[metric.metric_id] && (
             <p className="text-xs text-destructive mt-1">{errors[metric.metric_id]}</p>
